@@ -103,6 +103,17 @@ describe('Shared evaluation fixtures (iotix-shared-tests)', () => {
 
     it('finds the fixtures', () => ok(files.length > 0, 'no fixtures found'));
 
+    // The editors' specs cannot list a directory and take the fixtures from
+    // index.js, so a fixture missing there would go unchecked by them.
+    it('lists every fixture in index.js for the editors', () => {
+        const index = fs.readFileSync(path.join(fixturesDirectory, 'index.js'), 'utf8');
+        const missing = files
+            .map(file => path.relative(fixturesDirectory, file).split(path.sep).join('/'))
+            .filter(file => index.indexOf(`"./${file}"`) === -1 || index.indexOf(`"${file}":`) === -1);
+
+        deepStrictEqual(missing, []);
+    });
+
     for (const file of files) {
         const fixture: Fixture = JSON.parse(fs.readFileSync(file, 'utf8'));
 
