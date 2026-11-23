@@ -39,11 +39,15 @@ The runner **does not** communicate with devices. `run(dry)` passes the commands
 - Command previewing or auditing
 
 ## **Tests**
-Unit tests are located in the `/tests` directory.
+Requires Node.js 20.19 or newer (CI runs Node.js 20, 22 and 24).
 
-To run the test suite:
+Unit tests are located in the `/tests` directory. `tests/SharedEvaluationFixtures.test.ts` also runs the evaluation fixtures of [iotix-shared-tests](https://github.com/pocketix/iotix-shared-tests), a git submodule: programs saved by the editors, with input values and the commands, parameter writes or errors expected from the interpreter, including invalid programs.
+
 ```bash
-npm run test
+git clone --recurse-submodules https://github.com/pocketix/iotix-node.git   # or: git submodule update --init
+npm ci
+npm test            # the whole suite
+npm run coverage    # the same with a c8 coverage report
 ```
 
 ## **Related Projects**
