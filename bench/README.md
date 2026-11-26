@@ -15,19 +15,55 @@ Nothing in `src/` is changed.
 ## Running it
 
 ```sh
-npm ci                     # also builds dist/
-npm run bench                    # all workloads, about 2 min; writes bench/results/
+npm ci                           # also builds dist/
+npm run bench                    # all workloads, about 2 min; writes bench/results/, prints the LaTeX table
 npm run bench -- --quick         # 1/20 of the repetitions, one process, into bench/results-quick/ (smoke test)
 npm run bench -- loops           # only the named workloads
 npm run bench -- --processes=5   # each workload in 5 processes instead of 3
+npm run bench -- --cpu=3         # pin to CPU 3; --cpu=none: no pinning
 ```
 
-Run it on an otherwise idle machine; other load shows up in the p95–max
-columns first. On a CPU with performance and efficiency cores, pin it to one
-performance core so the scheduler cannot move it, e.g. on Linux
-`taskset -c 2 npm run bench`. The committed results were run that way; the
-CPU affinity and the load average at start and end are recorded in
-`results/environment.json`.
+The output is the paper's table, `results/table.tex` (`tab:benchmark`), also
+printed at the end of the run. Its caption names the CPU and Node.js version
+of the machine it ran on. LaTeX comments above the table record the commit,
+the pinned CPU and the load average. Everything else in `results/` is the data
+behind the table.
+
+## On a separate machine
+
+For numbers to publish, run on a machine that does nothing else: no IDE,
+browser, builds or other benchmarks. Other load shows in the p95–max columns
+first. The run warns when the 1-minute load average is above 1, at the start
+or at the end.
+
+1. Here, pack the committed code, together with the iotix-shared-tests commit
+   it uses. Nothing needs to be pushed:
+
+   ```sh
+   npm run bench:pack        # -> iotix-node-bench-<sha>.tar.gz (committed files only)
+   ```
+
+2. There, with Node.js 20.19 or newer and npm (the table states the version
+   used), unpack and run it:
+
+   ```sh
+   tar xzf iotix-node-bench-<sha>.tar.gz && cd iotix-node-bench-<sha>
+   npm ci
+   npm run bench
+   ```
+
+3. Copy `bench/results/` back into this checkout and commit it. `table.tex` is
+   the table for the paper.
+
+A git checkout works as well (`git clone --recurse-submodules`, then check out
+the commit). The tarball records its commits in `bench/COMMIT` and
+`bench/SHARED_TESTS_COMMIT`, and `environment.json` takes them from there.
+
+On Linux with `taskset`, every workload process is pinned to one CPU, so the
+scheduler cannot move it between cores. By default this is the last
+performance core the run may use, or the last CPU if the processor does not
+have separate performance and efficiency cores. Other systems run unpinned,
+and `environment.json` records which happened.
 
 Each workload runs in 3 separate Node processes, one after another
 (`node --expose-gc bench/workloads.js <workload>`), so one workload's JIT and
@@ -98,3 +134,4 @@ and what a full GC frees once the `ProgramRunner` and its results are released
 | `results/summary.csv` | one row per workload, case, variant and metric: n, p50, p95, p99, max, mean (ms), heap (MB) |
 | `results/limits.csv` | the nesting-depth limit |
 | `results/tables.md` | `summary.csv` as Markdown tables, generated |
+| `results/table.tex` | the paper's table, generated |

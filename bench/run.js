@@ -7,11 +7,13 @@
 //   results/summary.csv       one row per case, variant and metric, with percentiles
 //   results/limits.csv        the deepest nesting parse + run accepted
 //   results/tables.md         the summary as Markdown tables
+//   results/table.tex         the paper's table (tab:benchmark), also printed at the end
 //
 //   npm run bench                       all workloads, into bench/results
 //   npm run bench -- --quick            few repetitions, into bench/results-quick
 //   npm run bench -- statements loops   only these workloads
 //   npm run bench -- --processes=5      run each workload in 5 processes (default 3, 1 with --quick)
+//   npm run bench -- --cpu=3            pin to CPU 3 (default on Linux: the last performance core; --cpu=none: no pinning)
 //
 // Percentiles pool the timed runs of all processes, so a process that ran
 // slower as a whole (other load, a different JIT outcome) shows in them
@@ -48,6 +50,85 @@ const readFile = file => {
     }
 };
 
+// --- Preflight and CPU pinning ------------------------------------------------
+
+const ROOT = path.join(__dirname, '..');
+
+function preflight() {
+    const [major, minor] = process.versions.node.split('.').map(Number);
+
+    if (major < 20 || (major === 20 && minor < 19)) {
+        throw new Error(`Node.js ${process.version}: the package needs 20.19 or newer`);
+    }
+
+    if (!fs.existsSync(path.join(ROOT, 'iotix-shared-tests', 'fixtures', 'evaluation', 'irrigation.json'))) {
+        throw new Error('The iotix-shared-tests fixtures are missing: run `git submodule update --init` (or unpack a bench:pack tarball)');
+    }
+
+    if (!fs.existsSync(path.join(ROOT, 'dist', 'index.js'))) {
+        throw new Error('dist/ is missing: run `npm ci` (or `npm run build`)');
+    }
+}
+
+// "0-3,8,10-11" -> [0, 1, 2, 3, 8, 10, 11]
+const cpuList = text => (text || '').split(',').filter(Boolean).flatMap(part => {
+    const [from, to] = part.split('-').map(Number);
+    return Array.from({length: (to ?? from) - from + 1}, (_, i) => from + i);
+});
+
+const hasTaskset = () => spawnSync('taskset', ['-V'], {stdio: 'ignore'}).status === 0;
+
+/**
+ * The CPU each workload process is pinned to, or null. Pinning keeps the
+ * scheduler from moving the process between cores, and on CPUs with
+ * performance and efficiency cores (Intel hybrid) onto a slower core. By
+ * default the last performance core the process may use (on non-hybrid CPUs,
+ * the last CPU). Linux with taskset only.
+ */
+function chooseCpu() {
+    const arg = args.find(a => a.startsWith('--cpu='));
+    const value = arg ? arg.slice('--cpu='.length) : 'auto';
+
+    if (value === 'none') {
+        return null;
+    }
+
+    if (process.platform !== 'linux' || !hasTaskset()) {
+        if (arg) {
+            throw new Error('--cpu needs Linux with taskset (util-linux)');
+        }
+
+        process.stderr.write('Not pinning to a CPU: needs Linux with taskset.\n');
+        return null;
+    }
+
+    if (value !== 'auto') {
+        return value;
+    }
+
+    const status = readFile('/proc/self/status') || '';
+    const allowed = cpuList((status.match(/^Cpus_allowed_list:\s*(.+)$/m) || [])[1]);
+    const performance = cpuList(readFile('/sys/devices/cpu_core/cpus'));
+    const candidates = performance.length > 0 ? allowed.filter(cpu => performance.includes(cpu)) : allowed;
+
+    return candidates.length > 0 ? String(candidates[candidates.length - 1]) : null;
+}
+
+const CPU = chooseCpu();
+
+// "12th Gen Intel(R) Core(TM) i5-12450H" -> "Intel Core i5-12450H"
+const cpuName = model => model
+    .replace(/\((R|TM)\)/gi, '')
+    .replace(/^\d+(st|nd|rd|th) Gen /, '')
+    .replace(/ CPU\b/, '')
+    .replace(/ @ .*$/, '')
+    .replace(/ \d+-Core Processor$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// A tarball from `npm run bench:pack` has no .git; it records the commits in bench/.
+const packed = name => readFile(path.join(__dirname, name));
+
 function environment() {
     const lscpu = sh('lscpu') || '';
     const field = name => (lscpu.match(new RegExp(`^${name}:\\s*(.+)$`, 'm')) || [])[1] || null;
@@ -61,7 +142,9 @@ function environment() {
         coresPerSocket: field('Core\\(s\\) per socket'),
         threadsPerCore: field('Thread\\(s\\) per core'),
         cpuMaxMHz: field('CPU max MHz'),
-        cpuAffinity: (status.match(/^Cpus_allowed_list:\s*(.+)$/m) || [])[1] || null,
+        cpuName: cpuName(os.cpus()[0].model),
+        cpuAffinity: CPU ?? ((status.match(/^Cpus_allowed_list:\s*(.+)$/m) || [])[1] || null),
+        pinned: CPU !== null,
         scalingGovernor: readFile('/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor'),
         energyPerformancePreference: readFile('/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference'),
         ramGiB: +(os.totalmem() / 2 ** 30).toFixed(1),
@@ -70,11 +153,15 @@ function environment() {
         node: process.version,
         v8: process.versions.v8,
         npm: sh('npm --version'),
-        commit: sh('git rev-parse HEAD'),
-        branch: sh('git rev-parse --abbrev-ref HEAD'),
-        // Uncommitted changes in src/ would make the commit SHA misleading.
-        srcDirty: (sh('git status --porcelain -- src') || '') !== '',
-        sharedTestsCommit: sh('git -C iotix-shared-tests rev-parse HEAD'),
+        // A tarball's recorded commit first: it may be unpacked inside some other git repository.
+        commit: packed('COMMIT') || sh('git rev-parse HEAD'),
+        branch: packed('COMMIT') ? null : sh('git rev-parse --abbrev-ref HEAD'),
+        source: packed('COMMIT') ? 'bench:pack tarball' : (sh('git rev-parse HEAD') ? 'git checkout' : 'unknown'),
+        // Uncommitted changes (other than results) would make the commit SHA
+        // misleading. null for a tarball, which holds the commit as is.
+        uncommittedChanges: packed('COMMIT') ? null
+            : (sh("git status --porcelain -- . ':!bench/results' ':!bench/results-quick' ':!iotix-node-bench-*.tar.gz'") || '') !== '',
+        sharedTestsCommit: packed('SHARED_TESTS_COMMIT') || sh('git -C iotix-shared-tests rev-parse HEAD'),
         quick,
         loadAverageAtStart: os.loadavg().map(x => +x.toFixed(2))
     };
@@ -83,7 +170,9 @@ function environment() {
 function runWorkload(name, index) {
     process.stderr.write(`${name} (process ${index + 1}) ... `);
     const started = Date.now();
-    const child = spawnSync(process.execPath, ['--expose-gc', path.join(__dirname, 'workloads.js'), name, ...(quick ? ['--quick'] : [])], {
+    const command = [process.execPath, '--expose-gc', path.join(__dirname, 'workloads.js'), name, ...(quick ? ['--quick'] : [])];
+    const [file, ...childArgs] = CPU !== null ? ['taskset', '-c', CPU, ...command] : command;
+    const child = spawnSync(file, childArgs, {
         maxBuffer: 1 << 30,
         stdio: ['ignore', 'pipe', 'inherit']
     });
@@ -353,7 +442,7 @@ function tablesMarkdown(env, summary, limits) {
         '',
         `Generated by bench/run.js on ${env.date}${env.quick ? ' (QUICK run: too few repetitions for the percentiles to mean much)' : ''}.`,
         `${env.cpuModel}, ${env.logicalCpus} logical CPUs (affinity ${env.cpuAffinity}), ${env.ramGiB} GiB RAM, ${env.os} (${env.kernel}),`,
-        `Node ${env.node} (V8 ${env.v8}), npm ${env.npm}, iotix-node ${env.commit}${env.srcDirty ? ' + uncommitted src/ changes' : ''}.`,
+        `Node ${env.node} (V8 ${env.v8}), npm ${env.npm}, iotix-node ${env.commit}${env.uncommittedChanges ? ' + uncommitted changes' : ''}.`,
         `Load average at start ${env.loadAverageAtStart.join(' / ')}, at end ${(env.loadAverageAtEnd || []).join(' / ')}.`,
         '',
         'All times in ms (parse + run of one program unless stated). The host is in memory and returns at once: no I/O is timed.',
@@ -407,6 +496,56 @@ function tablesMarkdown(env, summary, limits) {
     return parts.join('\n');
 }
 
+// --- The paper's table ---------------------------------------------------------
+
+// The rows of tab:benchmark: [label, workload, case, variant, metric].
+const PAPER_ROWS = [
+    ['Irrigation program (16 statements)', 'realistic', 'irrigation', 'no-language', 'total'],
+    ['Irrigation program, validated', 'realistic', 'irrigation', 'language', 'total'],
+    ['100 statements', 'statements', '100 statements', 'no-language', 'total'],
+    ['1,000 statements', 'statements', '1000 statements', 'no-language', 'total'],
+    ['10,000 statements', 'statements', '10000 statements', 'no-language', 'total'],
+    ['1,000 statements, nested 50 deep', 'depth', 'depth 50', 'no-language', 'total'],
+    ['1,000 irrigation programs in sequence', 'programs', '1000 programs', 'no-language', 'batch'],
+    ['While loop, 10,000 iterations', 'loops', '10000 iterations', 'no-language', 'total']
+];
+
+// Two significant digits, keeping trailing zeros (0.030); whole numbers from 10.
+const sig2 = value => value >= 10 ? String(Math.round(value)) : value.toPrecision(2);
+
+const latexEscape = text => String(text).replace(/([&%$#_{}])/g, '\\$1').replace(/~/g, '\\textasciitilde{}');
+
+function latexTable(env, summary) {
+    const rows = PAPER_ROWS
+        .map(([label, ...key]) => [label, find(summary, ...key)])
+        .filter(([, row]) => row);
+    const nodeVersion = process.versions.node.split('.').slice(0, 2).join('.');
+
+    return [
+        `% Generated by iotix-node bench/run.js on ${env.date}${env.quick ? ' (QUICK RUN: do not use)' : ''}.`,
+        `% iotix-node ${env.commit}${env.uncommittedChanges ? ' + uncommitted changes' : ''}; ${env.cpuModel}, ${env.logicalCpus} logical CPUs,`,
+        `% pinned to CPU ${env.cpuAffinity}${env.pinned ? '' : ' (not pinned)'}; ${env.os}, ${env.kernel}; Node ${env.node}, npm ${env.npm};`,
+        `% load average ${env.loadAverageAtStart.join('/')} at start, ${env.loadAverageAtEnd.join('/')} at end; ${env.processesPerWorkload} processes per workload.`,
+        ...(rows.length < PAPER_ROWS.length ? [`% Only ${rows.length} of ${PAPER_ROWS.length} rows: not every workload ran.`] : []),
+        '\\begin{table}[htbp]',
+        '\\centering',
+        `\\caption{Interpreter latency per run (parse and run, ms) with an in-memory host, so no I/O is included; ${latexEscape(env.cpuName)}, Node.js ${nodeVersion}.}`,
+        '\\label{tab:benchmark}',
+        '\\begin{tabular}{lccc}',
+        '\\hline',
+        'Workload & p50 & p95 & p99 \\\\',
+        '\\hline',
+        ...rows.map(([label, row]) => `${latexEscape(label)} & ${sig2(row.p50)} & ${sig2(row.p95)} & ${sig2(row.p99)} \\\\`),
+        '\\hline',
+        '\\end{tabular}',
+        '\\end{table}',
+        ''
+    ].join('\n');
+}
+
+// Load average (1 min) above which the machine is not idle enough.
+const BUSY_LOAD = 1;
+
 function main() {
     const names = selected.length > 0 ? selected : WORKLOADS;
     const unknown = names.filter(name => !WORKLOADS.includes(name));
@@ -415,7 +554,15 @@ function main() {
         throw new Error(`Unknown workload(s) ${unknown.join(', ')}; one of ${WORKLOADS.join(', ')}`);
     }
 
+    preflight();
     const env = environment();
+
+    if (env.loadAverageAtStart[0] > BUSY_LOAD) {
+        process.stderr.write(`WARNING: load average ${env.loadAverageAtStart[0]} (1 min): the machine is not idle; p95-max will show it.\n`);
+    }
+
+    process.stderr.write(`Pinned to CPU ${CPU ?? 'none'}. ${PROCESSES} process(es) per workload.\n`);
+
     const results = names.map(runWorkloadInProcesses);
     env.loadAverageAtEnd = os.loadavg().map(x => +x.toFixed(2));
     env.workloads = names;
@@ -443,6 +590,14 @@ function main() {
             limit.failure && limit.failure.phase, limit.failure && limit.failure.name, limit.failure && limit.failure.message]))
     ].join('\n') + '\n');
     fs.writeFileSync(path.join(outDir, 'tables.md'), tablesMarkdown(env, summary, limits));
+    const latex = latexTable(env, summary);
+    fs.writeFileSync(path.join(outDir, 'table.tex'), latex);
+
+    if (env.loadAverageAtEnd[0] > BUSY_LOAD || env.loadAverageAtStart[0] > BUSY_LOAD) {
+        process.stderr.write(`WARNING: load average ${env.loadAverageAtStart[0]} at start, ${env.loadAverageAtEnd[0]} at end: the machine was not idle.\n`);
+    }
+
+    process.stdout.write('\n' + latex);
 
     process.stderr.write(`Results in ${path.relative(process.cwd(), outDir) || '.'}\n`);
 }
