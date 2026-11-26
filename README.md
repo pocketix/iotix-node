@@ -61,7 +61,7 @@ npm test            # the whole suite
 npm run coverage    # the same with a c8 coverage report
 ```
 
-`npm run bench` runs the interpreter benchmark (not part of the tests or CI); see [bench/README.md](bench/README.md).
+`npm run bench` runs the interpreter benchmark (not part of the tests or CI); see [bench/README.md](bench/README.md) and the results in [bench/results/](bench/results/) (the paper's table: `table.tex`).
 
 ## **Related Projects**
 - 🔗 [vpl-for-things](https://github.com/pocketix/vpl-for-things) — WIP version of new editor built in Lit compatible with IoTiX v2 language

@@ -137,3 +137,4 @@ and what a full GC frees once the `ProgramRunner` and its results are released
 | `results/limits.csv` | the nesting-depth limit |
 | `results/tables.md` | `summary.csv` as Markdown tables, generated |
 | `results/table.tex` | the paper's table, generated |
+| `results/run.log` | the run's console output (committed runs only) |
