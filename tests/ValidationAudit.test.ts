@@ -183,7 +183,7 @@ const rows: {input: string; block: any[]; without: Outcome; with: Outcome}[] = [
     },
     {
         input: 'division by zero', block: [branch('if', `${LEVEL} / 0 > 1`)],
-        without: {phase: 'evaluate', message: 'Division by zero'}, with: {phase: 'evaluate', message: 'Division by zero'}
+        without: {phase: 'evaluate', message: 'Division by zero'}, with: {phase: 'validate', message: '"if": [expression] Division by zero'}
     }
 ];
 

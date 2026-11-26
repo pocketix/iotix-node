@@ -1,3 +1,9 @@
+/*
+ * Copied verbatim, with ProgramValidator.ts and ConditionGrammar.ts, into
+ * iotix-react and iotixng. Keep the copies in sync with iotix-node's. Has no
+ * imports.
+ */
+
 /**
  * The language a host validates programs against: the editors' meta-language
  * (Listings 1 and 2 of the paper) in the form the host passes it to an editor,
@@ -60,4 +66,4 @@ type Language = {
     err?: {icon: string; color: string; backgroundColor: string};
 };
 
-export {Language, LanguageStatement, LanguageVariable, LanguageParams, LanguageParameterType, LanguagePosition};
+export type {Language, LanguageStatement, LanguageVariable, LanguageParams, LanguageParameterType, LanguagePosition};

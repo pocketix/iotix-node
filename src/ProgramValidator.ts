@@ -1,6 +1,15 @@
-import {Language, LanguageParameterType, LanguagePosition, LanguageStatement, LanguageVariable} from './Language';
-import {findReferenceTargets} from './BasicConditionParser';
-import {Write} from './Write';
+/*
+ * Checks a program against a language and reports every problem with its
+ * path in the program.
+ *
+ * Copied verbatim, with ConditionGrammar.ts and Language.ts, into iotix-react
+ * and iotixng, which show the violations on the blocks they belong to. Keep
+ * the copies in sync with iotix-node's. Depends on those two files only (and,
+ * through ConditionGrammar.ts, on jsep).
+ */
+import type {Language, LanguageParameterType, LanguagePosition, LanguageStatement, LanguageVariable} from './Language';
+import type {ConditionNode, ConditionReference} from './ConditionGrammar';
+import {ARITHMETIC_OPERATORS, ConditionSyntaxError, ZERO_DIVISOR_OPERATORS, findReferences, parseCondition} from './ConditionGrammar';
 
 /**
  * The rules a program is checked against, one per kind of violation:
@@ -24,6 +33,18 @@ import {Write} from './Write';
  * - `children`: a `cmd` statement with a non-empty `block`.
  * - `condition`: a compound statement whose `enableCondition` is true without a
  *   condition, or one whose `enableCondition` is not true with a condition.
+ * - `expression`: a condition string outside the interpreter's grammar (the
+ *   interpreter's parse error), or one that always fails when evaluated: a
+ *   literal 0 divisor, or arithmetic on a parameter whose `type` is string or
+ *   boolean.
+ * - `else-count`: more than one branch without a condition in a `fork` or
+ *   `switch`, reported on each one after the first.
+ * - `empty-block`: a compound statement, or the program, with an empty block.
+ *
+ * References (in conditions and Writes) are resolved by a variable's `id`,
+ * else by its `label`, so a program can be checked both in the form the
+ * interpreter runs (named by id) and in the form the editors show (named by
+ * label and by the editor's statement keys).
  */
 type ValidationRule =
     | 'unknown-statement'
@@ -36,16 +57,29 @@ type ValidationRule =
     | 'level'
     | 'position'
     | 'children'
-    | 'condition';
+    | 'condition'
+    | 'expression'
+    | 'else-count'
+    | 'empty-block';
 
 type ValidationViolation = {
     rule: ValidationRule;
-    /** Where in the program, e.g. `block[0].block[1]` or `block[2].params[0]`. */
+    /** Where in the program, e.g. `block[0].block[1]`, `block[2].params[0]` or `block[0].condition`. */
     path: string;
-    /** The name of the statement the violation is in. */
+    /** The name of the statement the violation is in (`_` for the program's own block). */
     statement: string;
     message: string;
+    /**
+     * Set on the violations every newly added block has until it is filled
+     * in: a missing condition, an empty block, and a structure command with
+     * fewer parameters than it takes. Editors may show them as unfinished
+     * rather than wrong; a program with any violation is still rejected.
+     */
+    incomplete?: true;
 };
+
+/** A problem of one condition, from checkCondition(). */
+type ConditionProblem = {rule: ValidationRule; message: string};
 
 /**
  * Every way a program breaks the language it was validated against. Surfaces
@@ -56,13 +90,22 @@ class ProgramValidationError extends Error {
 
     constructor(violations: ValidationViolation[]) {
         super(`Program does not conform to the language: ${violations.map(formatViolation).join('; ')}`);
+        // Keeps instanceof working when compiled to ES5.
+        Object.setPrototypeOf(this, new.target.prototype);
         this.name = 'ProgramValidationError';
         this.violations = violations;
     }
 }
 
 const ROOT = '_';
+// The statements the interpreter knows by name (Write.NAME, Fork.NAME and
+// Switch.NAME in iotix-node).
+const WRITE = 'write';
+const BRANCH_CONTAINERS = ['fork', 'switch'];
+// A command named by id (deviceId.commandId.commandValue), and one named by
+// an editor's statement key (Device.command).
 const COMMAND_NAME = /^([^.]+)\.[^.]+\.[^.]+$/;
+const READABLE_COMMAND_NAME = /^([^.]+)\.[^.]+$/;
 
 const formatViolation = (violation: ValidationViolation) =>
     `${violation.path} "${violation.statement}": [${violation.rule}] ${violation.message}`;
@@ -122,11 +165,22 @@ const structuredReferenceTargets = (condition: any): string[] => {
     return condition.operands.flatMap(structuredReferenceTargets);
 };
 
-class Validator {
-    private readonly violations: ValidationViolation[] = [];
-    private readonly statements: {[name: string]: LanguageStatement};
-    private readonly variables = new Map<string, LanguageVariable>();
+const hasCondition = (condition: unknown) =>
+    (typeof condition === 'string' && condition.trim() !== '') || (!!condition && typeof condition === 'object');
+
+const isEmptyBlock = (block: unknown) => !Array.isArray(block) || block.length === 0;
+
+/** The language's statements, variables and devices, indexed for lookups. */
+class LanguageIndex {
+    readonly statements: {[name: string]: LanguageStatement};
+    /** Every variable label, for finding references in a condition. */
+    readonly labels: string[] = [];
+    private readonly byId = new Map<string, LanguageVariable>();
+    private readonly byLabel = new Map<string, LanguageVariable>();
+    /** Devices that have a parameter or a command, by id or by name. */
     private readonly devices = new Set<string>();
+    /** Devices named by label or by an editor's statement key (`Device.command`). */
+    private readonly readableDevices = new Set<string>();
 
     constructor(language: Language) {
         this.statements = language && typeof language.statements === 'object' && language.statements !== null
@@ -135,28 +189,192 @@ class Validator {
 
         (Array.isArray(language?.variables) ? language.variables : []).forEach(variable => {
             if (variable && typeof variable.id === 'string') {
-                this.variables.set(variable.id, variable);
+                this.byId.set(variable.id, variable);
                 this.devices.add(variable.id.split('.')[0]);
+            }
+
+            if (variable && typeof variable.label === 'string' && variable.label !== '') {
+                if (!this.byLabel.has(variable.label)) {
+                    this.byLabel.set(variable.label, variable);
+                    this.labels.push(variable.label);
+                }
+
+                if (variable.label.indexOf('.') > 0) {
+                    this.devices.add(variable.label.split('.')[0]);
+                    this.readableDevices.add(variable.label.split('.')[0]);
+                }
             }
         });
 
         Object.keys(this.statements).forEach(name => {
-            const match = COMMAND_NAME.exec(name);
+            if (this.statements[name]?.component !== 'cmd') {
+                return;
+            }
 
-            if (match && this.statements[name]?.component === 'cmd') {
-                this.devices.add(match[1]);
+            const byId = COMMAND_NAME.exec(name);
+            const readable = READABLE_COMMAND_NAME.exec(name);
+
+            if (byId) {
+                this.devices.add(byId[1]);
+            } else if (readable) {
+                this.devices.add(readable[1]);
+                this.readableDevices.add(readable[1]);
             }
         });
     }
 
+    statement(name: string): LanguageStatement | undefined {
+        return own(this.statements, name);
+    }
+
+    /** Why `name`, which is not in the language, is not a statement. */
+    unknownStatement(name: string, hasParams: boolean): ConditionProblem {
+        const byId = COMMAND_NAME.exec(name);
+        const readable = READABLE_COMMAND_NAME.exec(name);
+
+        if (hasParams && byId) {
+            return this.devices.has(byId[1])
+                ? {rule: 'unknown-command', message: `device ${byId[1]} has no such command`}
+                : {rule: 'unknown-device', message: `device ${byId[1]} is not known`};
+        }
+
+        if (hasParams && readable && this.readableDevices.has(readable[1])) {
+            return {rule: 'unknown-command', message: `device ${readable[1]} has no such command`};
+        }
+
+        return {rule: 'unknown-statement', message: 'is not a statement of the language'};
+    }
+
+    /** The variable `target` names, by id, else by label, or why there is none. */
+    resolve(target: unknown): {variable: LanguageVariable} | ConditionProblem {
+        const variable = typeof target === 'string' ? this.byId.get(target) ?? this.byLabel.get(target) : undefined;
+
+        if (variable) {
+            return {variable};
+        }
+
+        const device = typeof target === 'string' && target.indexOf('.') > 0 ? target.split('.')[0] : undefined;
+
+        if (device === undefined) {
+            return {rule: 'unknown-parameter', message: `${quote(target)} is not a device parameter ("deviceId.parameter")`};
+        }
+
+        if (this.devices.has(device)) {
+            return {rule: 'unknown-parameter', message: `device ${device} has no parameter "${(target as string).slice(device.length + 1)}"`};
+        }
+
+        return {rule: 'unknown-device', message: `device ${device} (in ${target}) is not known`};
+    }
+}
+
+const isZeroLiteral = (node: ConditionNode): boolean =>
+    (node.kind === 'literal' && Number(node.value) === 0) || (node.kind === 'negate' && isZeroLiteral(node.operand));
+
+/**
+ * The problems of the condition string `raw`: whether the interpreter can
+ * parse it, whether every reference names a variable, and the two failures
+ * evaluating it always ends in (a literal 0 divisor, arithmetic on a string
+ * or boolean parameter).
+ */
+function conditionProblems(raw: string, index: LanguageIndex): ConditionProblem[] {
+    const problems: ConditionProblem[] = [];
+    const add = (problem: ConditionProblem) => {
+        if (!problems.some(item => item.rule === problem.rule && item.message === problem.message)) {
+            problems.push(problem);
+        }
+    };
+    let references: ConditionReference[];
+    let tree: ConditionNode | undefined;
+
+    try {
+        ({tree, references} = parseCondition(raw, index.labels));
+    } catch (e) {
+        if (!(e instanceof ConditionSyntaxError)) {
+            throw e;
+        }
+
+        add({rule: 'expression', message: e.message});
+        references = findReferences(raw, index.labels);
+    }
+
+    const variables = references.map(({target}) => {
+        const resolved = index.resolve(target);
+
+        if ('variable' in resolved) {
+            return resolved.variable;
+        }
+
+        add(resolved);
+        return undefined;
+    });
+
+    const visit = (node: ConditionNode): void => {
+        switch (node.kind) {
+            case 'negate':
+                visit(node.operand);
+                return;
+            case 'logical':
+                visit(node.left);
+                visit(node.right);
+                return;
+            case 'binary':
+                if ((ARITHMETIC_OPERATORS as readonly string[]).includes(node.operator)) {
+                    [node.left, node.right].forEach(operand => {
+                        if (operand.kind !== 'reference') {
+                            return;
+                        }
+
+                        const type = typeName(variables[operand.reference]?.type);
+
+                        if (type === 'string' || type === 'boolean') {
+                            add({
+                                rule: 'expression',
+                                message: `Cannot use non-numeric value of ${references[operand.reference].target} (a ${type}) in an arithmetic operation`
+                            });
+                        }
+                    });
+                }
+
+                if ((ZERO_DIVISOR_OPERATORS as readonly string[]).includes(node.operator) && isZeroLiteral(node.right)) {
+                    add({rule: 'expression', message: 'Division by zero'});
+                }
+
+                visit(node.left);
+                visit(node.right);
+                return;
+            default:
+                return;
+        }
+    };
+
+    if (tree) {
+        visit(tree);
+    }
+
+    return problems;
+}
+
+class Validator {
+    private readonly violations: ValidationViolation[] = [];
+    private readonly index: LanguageIndex;
+
+    constructor(language: Language) {
+        this.index = new LanguageIndex(language);
+    }
+
     validate(program: any): ValidationViolation[] {
+        // The interpreter's Program rejects an empty program block like any other (Block.ts).
+        if (program && typeof program === 'object' && isEmptyBlock(program.block)) {
+            this.report('empty-block', 'block', ROOT, 'Empty block', true);
+        }
+
         this.block(Array.isArray(program?.block) ? program.block : [], ROOT, 0, 'block');
 
         return this.violations;
     }
 
-    private report(rule: ValidationRule, path: string, statement: string, message: string): void {
-        this.violations.push({rule, path, statement, message});
+    private report(rule: ValidationRule, path: string, statement: string, message: string, incomplete = false): void {
+        this.violations.push(incomplete ? {rule, path, statement, message, incomplete: true} : {rule, path, statement, message});
     }
 
     private block(block: any[], parent: string, level: number, path: string): void {
@@ -171,13 +389,16 @@ class Validator {
         }
 
         const name: string = raw.name;
-        const definition = own(this.statements, name);
+        const definition = this.index.statement(name);
 
         if (!definition) {
-            this.unknown(raw, name, path);
+            const {rule, message} = this.index.unknownStatement(name, raw.params !== undefined);
+
+            this.report(rule, path, name, message);
 
             if (Array.isArray(raw.block)) {
                 this.block(raw.block, name, level + 1, `${path}.block`);
+                this.elseCount(raw.block, name, path);
             }
 
             return;
@@ -192,7 +413,7 @@ class Validator {
 
             this.params(definition, raw, name, path);
 
-            if (name === Write.NAME && Array.isArray(raw.params)) {
+            if (name === WRITE && Array.isArray(raw.params)) {
                 this.write(raw.params, name, path);
             }
 
@@ -201,21 +422,39 @@ class Validator {
 
         this.condition(definition, raw, name, path);
 
+        // Every compound statement the interpreter runs needs a non-empty
+        // block: If and While branches (Block.ts), and Fork and Switch, whose
+        // If needs a branch (If.ts). It rejects any other compound statement
+        // whatever its block.
+        if (isEmptyBlock(raw.block)) {
+            this.report('empty-block', `${path}.block`, name,
+                BRANCH_CONTAINERS.includes(name) ? 'Empty block: needs at least one branch' : 'Empty block', true);
+        }
+
         if (Array.isArray(raw.block)) {
             this.block(raw.block, name, level + 1, `${path}.block`);
+            this.elseCount(raw.block, name, path);
         }
     }
 
-    private unknown(raw: any, name: string, path: string): void {
-        const command = COMMAND_NAME.exec(name);
-
-        if (!command || raw.params === undefined) {
-            this.report('unknown-statement', path, name, 'is not a statement of the language');
-        } else if (this.devices.has(command[1])) {
-            this.report('unknown-command', path, name, `device ${command[1]} has no such command`);
-        } else {
-            this.report('unknown-device', path, name, `device ${command[1]} is not known`);
+    /**
+     * The interpreter's If (If.ts), which holds the branches of a fork or a
+     * switch, rejects more than one branch without a condition (a falsy one).
+     * A branch that is already reported as needing a condition is not counted,
+     * so adding an Else if before an Else blames the new branch only.
+     */
+    private elseCount(block: any[], name: string, path: string): void {
+        if (!BRANCH_CONTAINERS.includes(name)) {
+            return;
         }
+
+        const elses = block
+            .map((branch, index) => ({branch, index}))
+            .filter(({branch}) => branch && typeof branch === 'object' && !Array.isArray(branch) && !branch.condition &&
+                !(typeof branch.name === 'string' && this.index.statement(branch.name)?.extensions?.enableCondition === true));
+
+        elses.slice(1).forEach(({branch, index}) => this.report('else-count', `${path}.block[${index}]`, String(branch.name ?? ''),
+            `Too many else branches: a ${name} can have only one branch without a condition`));
     }
 
     private placement(definition: LanguageStatement, name: string, parent: string, level: number,
@@ -271,7 +510,8 @@ class Validator {
 
             if (params.length !== defs.length) {
                 this.report('arity', path, name,
-                    `takes ${defs.length} parameter(s) (${defs.map(def => def.name).join(', ')}), got ${params.length}`);
+                    `takes ${defs.length} parameter(s) (${defs.map(def => def.name).join(', ')}), got ${params.length}`,
+                    params.length < defs.length);
             }
 
             defs.forEach((def, index) => {
@@ -307,59 +547,69 @@ class Validator {
 
     private condition(definition: LanguageStatement, raw: any, name: string, path: string): void {
         const condition = raw.condition;
-        const hasCondition = (typeof condition === 'string' && condition.trim() !== '') ||
-            (!!condition && typeof condition === 'object');
         const conditionPath = `${path}.condition`;
 
-        if (definition.extensions?.enableCondition === true && !hasCondition) {
-            this.report('condition', conditionPath, name, 'needs a condition');
+        if (definition.extensions?.enableCondition === true && !hasCondition(condition)) {
+            this.report('condition', conditionPath, name, 'needs a condition', true);
         }
 
-        if (definition.extensions?.enableCondition !== true && hasCondition) {
+        if (definition.extensions?.enableCondition !== true && hasCondition(condition)) {
             this.report('condition', conditionPath, name, `takes no condition, got ${quote(condition)}`);
         }
 
-        if (!hasCondition) {
+        if (!hasCondition(condition)) {
             return;
         }
 
-        const targets = typeof condition === 'string'
-            ? findReferenceTargets(condition)
-            : structuredReferenceTargets(condition);
+        if (typeof condition === 'string') {
+            conditionProblems(condition, this.index).forEach(({rule, message}) => this.report(rule, conditionPath, name, message));
+            return;
+        }
 
-        [...new Set(targets)].forEach(target => this.reference(target, name, conditionPath));
+        structuredReferenceTargets(condition)
+            .filter((target, index, targets) => targets.indexOf(target) === index)
+            .forEach(target => this.reference(target, name, conditionPath));
     }
 
     private reference(target: unknown, name: string, path: string): LanguageVariable | undefined {
-        const variable = typeof target === 'string' ? this.variables.get(target) : undefined;
+        const resolved = this.index.resolve(target);
 
-        if (variable) {
-            return variable;
+        if ('variable' in resolved) {
+            return resolved.variable;
         }
 
-        const device = typeof target === 'string' && target.indexOf('.') > 0 ? target.split('.')[0] : undefined;
-
-        if (device === undefined) {
-            this.report('unknown-parameter', path, name, `${quote(target)} is not a device parameter ("deviceId.parameter")`);
-        } else if (this.devices.has(device)) {
-            this.report('unknown-parameter', path, name, `device ${device} has no parameter "${(target as string).slice(device.length + 1)}"`);
-        } else {
-            this.report('unknown-device', path, name, `device ${device} (in ${target}) is not known`);
-        }
-
+        this.report(resolved.rule, path, name, resolved.message);
         return undefined;
     }
 }
 
 /**
- * Checks a program, in the form the editors save it with names replaced by
- * ids, against `language`, and returns every violation found (an empty array
- * for a valid program). It does not parse expressions; ProgramRunner parses
- * the program first, so a malformed program is rejected before this runs.
- * Hosts can call it on their own, e.g. when a program is saved.
+ * Checks a program against `language` and returns every violation found (an
+ * empty array for a valid program). The program may be named by id, the way
+ * the interpreter runs it, or the way an editor holds it (commands by the
+ * editor's statement keys, references by variable labels). ProgramRunner
+ * parses the program first, so it rejects some malformed programs before this
+ * runs; this check covers what the parser rejects too, with a path, so an
+ * editor can show each problem on its block. Hosts can call it on their own,
+ * e.g. when a program is saved.
  */
 function validateProgram(program: unknown, language: Language): ValidationViolation[] {
     return new Validator(language).validate(program);
 }
 
-export {validateProgram, ProgramValidationError, ValidationViolation, ValidationRule};
+/**
+ * Checks one condition string against `language`, as validateProgram() checks
+ * a statement's condition: the interpreter's grammar (its parse error as the
+ * message), unknown devices and parameters (by id or label), a literal 0
+ * divisor and arithmetic on string or boolean parameters. Returns [] for a
+ * valid or an empty condition (whether a statement needs one is a matter of
+ * the statement, see validateProgram()). For an editor's expression dialog.
+ */
+function checkCondition(condition: string, language: Language): ConditionProblem[] {
+    return typeof condition === 'string' && condition.trim() !== ''
+        ? conditionProblems(condition, new LanguageIndex(language))
+        : [];
+}
+
+export {validateProgram, checkCondition, ProgramValidationError};
+export type {ValidationViolation, ValidationRule, ConditionProblem};

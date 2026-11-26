@@ -8,7 +8,7 @@ import { ProgramRunnerError, ProgramRunnerErrorPhase } from './ProgramRunnerErro
 import { UnresolvedReferenceError } from './UnresolvedReferenceError';
 import { ValueType } from './ValueType';
 import { Language, LanguageStatement, LanguageVariable, LanguageParams, LanguageParameterType, LanguagePosition } from './Language';
-import { validateProgram, ProgramValidationError, ValidationViolation, ValidationRule } from './ProgramValidator';
+import { validateProgram, checkCondition, ProgramValidationError, ValidationViolation, ValidationRule, ConditionProblem } from './ProgramValidator';
 import { ReferencedValue, ReferencedValueItemsAsObject } from './ReferencedValue';
 
 export {
@@ -20,6 +20,8 @@ export {
     UnresolvedReferenceError,
     ProgramValidationError,
     validateProgram,
+    checkCondition,
+    ConditionProblem,
     ValidationViolation,
     ValidationRule,
     Language,

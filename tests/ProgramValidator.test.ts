@@ -263,7 +263,7 @@ describe('ProgramValidator', () => {
         deepStrictEqual(rules(validateProgram({block: [ifStatement('1.level > 1', [])]}, {
             variables: {} as any,
             statements: {if: {component: 'compound', extensions: {enableCondition: true}}}
-        })), ['unknown-device block[0].condition']);
+        })), ['unknown-device block[0].condition', 'empty-block block[0].block']);
         deepStrictEqual(validateProgram(undefined, language()), []);
     });
 });
