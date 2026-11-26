@@ -9,7 +9,13 @@ interface IReferenceManager {
      * that came back missing.
      */
     load(references: ReferencedValueItemsAsObject[]): Promise<ReferencedValue[]>;
-    store(references: ReferencedValue[]): Promise<void>;
+    /**
+     * Receives the parameters the run changed (Write statements), called only
+     * after sendCommands() succeeded. `dry` is the flag run() was called with,
+     * the same one sendCommands() gets: when it is true, the host should not
+     * persist the values (a dry run is a simulation).
+     */
+    store(references: ReferencedValue[], dry: boolean): Promise<void>;
 }
 
 export {IReferenceManager};

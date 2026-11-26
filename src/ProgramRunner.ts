@@ -70,7 +70,7 @@ class ProgramRunner implements IRepresentable {
 
         try {
             toUpdate = this.program.getReferencesToUpdate();
-            await this._referenceManager.store(toUpdate);
+            await this._referenceManager.store(toUpdate, dry);
         } catch (e) {
             throw new ProgramRunnerError('store', e);
         }

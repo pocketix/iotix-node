@@ -31,7 +31,7 @@ const {commands, toUpdate} = await runner.run();
 - `commands` contains the actions to be sent to the devices
 - `toUpdate` contains the device states or parameters that changed as a result of the evaluation
 
-The runner **does not** communicate with devices. `run(dry)` passes the commands, together with the `dry` flag, to your `ICommander.sendCommands` and the changed parameters to your `IReferenceManager.store`; delivering commands to the devices and persisting state is the job of the system above IoTiX. Your implementations therefore keep full control over validation, batching and whether a command is executed at all — ignoring commands when `dry` is `true` gives a safe simulation.
+The runner **does not** communicate with devices. `run(dry)` passes the commands to your `ICommander.sendCommands` and the changed parameters to your `IReferenceManager.store`, each together with the `dry` flag; delivering commands to the devices and persisting state is the job of the system above IoTiX. Your implementations therefore keep full control over validation, batching and whether a command is executed at all — ignoring commands and not persisting the changed parameters when `dry` is `true` gives a safe simulation.
 
 ✅ Use it for:
 - Safe program simulations (dry-runs)

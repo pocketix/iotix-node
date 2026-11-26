@@ -111,6 +111,7 @@ class FakeBackingStore {
 class FakeReferenceManager implements IReferenceManager {
     public readonly loaded: ReferencedValue[][] = [];
     public readonly stored: ReferencedValue[][] = [];
+    public readonly storeDryFlags: boolean[] = [];
 
     constructor(
         private readonly log: CallLog,
@@ -153,11 +154,17 @@ class FakeReferenceManager implements IReferenceManager {
         return promise;
     }
 
-    store(references: ReferencedValue[]): Promise<void> {
+    store(references: ReferencedValue[], dry: boolean): Promise<void> {
         this.log.record(this.who, 'store', references.map(r => `${r.referenceTarget}=${JSON.stringify(r.value)}`));
         this.stored.push(references);
+        this.storeDryFlags.push(dry);
 
-        const persist = () => references.forEach(r => this.backing.set(r.referenceTarget, r.value));
+        // Behaves like a host should: a dry run's values are not persisted.
+        const persist = () => {
+            if (!dry) {
+                references.forEach(r => this.backing.set(r.referenceTarget, r.value));
+            }
+        };
 
         if (this.opts.store) {
             return this.opts.store().then(persist);
@@ -407,6 +414,8 @@ describe('ProgramRunner guarantee (c): store only after successful dispatch', ()
             '#2 host.sendCommands(3.1.open)',
             '#3 host.store(6.mode="night", 8.level=4)'
         ]);
+        deepStrictEqual(commander.dryFlags, [false]);
+        deepStrictEqual(references.storeDryFlags, [false]);
         deepStrictEqual(backing.get('6.mode'), 'night');
         deepStrictEqual(backing.get('7.count'), 0);
         deepStrictEqual(backing.get('8.level'), 4);
@@ -695,7 +704,7 @@ describe('ProgramRunner guarantee (e): error phase labelling', () => {
 });
 
 describe('ProgramRunner dry run', () => {
-    it('passes dry = true to sendCommands() and still stores the written values', async () => {
+    it('passes dry = true to both sendCommands() and store(), so the host can skip persisting', async () => {
         const log = new CallLog();
         const backing = new FakeBackingStore({'6.mode': 'day'});
         const references = new FakeReferenceManager(log, backing);
@@ -703,17 +712,16 @@ describe('ProgramRunner dry run', () => {
 
         const {toUpdate} = await runnerFor([write('6.mode', 'night'), cmd('3.1.open')], references, commander).run(true);
 
+        // The dry flag reaches the commander and the reference manager alike;
+        // the run still reports what it would have stored.
         deepStrictEqual(commander.dryFlags, [true]);
-        // Documented behaviour, not an assertion of intent: the dry flag only
-        // reaches ICommander. store() has no dry parameter and is called as in
-        // a normal run, so a host that persists in store() persists the
-        // Writes of a dry run.
+        deepStrictEqual(references.storeDryFlags, [true]);
         deepStrictEqual(log.trace(), [
             '#1 host.load(6.mode)',
             '#2 host.sendCommands(3.1.open)',
             '#3 host.store(6.mode="night")'
         ]);
         deepStrictEqual(toUpdate.map(r => [r.referenceTarget, r.value]), [['6.mode', 'night']]);
-        strictEqual(backing.get('6.mode'), 'night');
+        strictEqual(backing.get('6.mode'), 'day');
     });
 });
