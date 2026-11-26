@@ -16,6 +16,7 @@
   "scripts": {
     "test": "mocha --recursive tests",
     "coverage": "c8 --include=src --reporter=text --reporter=text-summary mocha --recursive tests",
+    "bench": "tsc && node bench/run.js",
     "build": "tsc",
     "postinstall": "npm run build",
     "prepublishOnly": "npm run build"
