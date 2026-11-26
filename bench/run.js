@@ -3,7 +3,7 @@
 // Runs the interpreter benchmark: each workload in its own child process
 // (node --expose-gc bench/workloads.js <workload>), then writes
 //   results/environment.json  machine, OS, Node, npm, commit, date, load
-//   results/runs.csv          one row per timed run (per batch for "programs")
+//   results/runs.csv.gz       one row per timed run (per batch for "programs"), gzipped
 //   results/summary.csv       one row per case, variant and metric, with percentiles
 //   results/limits.csv        the deepest nesting parse + run accepted
 //   results/tables.md         the summary as Markdown tables
@@ -21,6 +21,7 @@ const {spawnSync, execSync} = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 const {stats} = require('./lib');
 
 const WORKLOADS = ['realistic', 'statements', 'depth', 'depth-limit', 'programs', 'loops'];
@@ -425,10 +426,11 @@ function main() {
 
     fs.mkdirSync(outDir, {recursive: true});
     fs.writeFileSync(path.join(outDir, 'environment.json'), JSON.stringify(env, null, 2) + '\n');
-    fs.writeFileSync(path.join(outDir, 'runs.csv'), [
+    fs.rmSync(path.join(outDir, 'runs.csv'), {force: true});
+    fs.writeFileSync(path.join(outDir, 'runs.csv.gz'), zlib.gzipSync([
         csvRow(['workload', 'case', 'variant', 'process', 'unit', 'index', 'parse_ms', 'validate_ms', 'evaluate_ms', 'other_ms', 'run_ms', 'total_ms']),
         ...runRows.map(row => csvRow(row.map(cell => typeof cell === 'number' && !Number.isInteger(cell) ? +cell.toFixed(4) : cell)))
-    ].join('\n') + '\n');
+    ].join('\n') + '\n', {level: 9}));
     fs.writeFileSync(path.join(outDir, 'summary.csv'), [
         csvRow(['workload', 'case', 'variant', 'metric', 'n', 'p50_ms', 'p95_ms', 'p99_ms', 'max_ms', 'mean_ms', 'p50_per_process_ms', 'params',
             'heap_baseline_mb', 'heap_peak_mb', 'heap_peak_delta_mb', 'heap_retained_mb']),

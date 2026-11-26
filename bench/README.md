@@ -94,7 +94,7 @@ and what a full GC frees once the `ProgramRunner` and its results are released
 | File | Content |
 | --- | --- |
 | `results/environment.json` | CPU, cores, RAM, OS, kernel, Node, V8, npm, commit SHA, CPU affinity, load average, date |
-| `results/runs.csv` | one row per timed run (per batch for `programs`), all phases in ms |
+| `results/runs.csv.gz` | one row per timed run (per batch for `programs`), all phases in ms; gzipped (12.8 MB as plain text), e.g. `zcat runs.csv.gz` or `pandas.read_csv('runs.csv.gz')` |
 | `results/summary.csv` | one row per workload, case, variant and metric: n, p50, p95, p99, max, mean (ms), heap (MB) |
 | `results/limits.csv` | the nesting-depth limit |
 | `results/tables.md` | `summary.csv` as Markdown tables, generated |
