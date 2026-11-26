@@ -26,15 +26,17 @@ npm run bench -- --cpu=3         # pin to CPU 3; --cpu=none: no pinning
 The output is the paper's table, `results/table.tex` (`tab:benchmark`), also
 printed at the end of the run. Its caption names the CPU and Node.js version
 of the machine it ran on. LaTeX comments above the table record the commit,
-the pinned CPU and the load average. Everything else in `results/` is the data
+the pinned CPU and how idle the machine was. Everything else in `results/` is the data
 behind the table.
 
 ## On a separate machine
 
 For numbers to publish, run on a machine that does nothing else: no IDE,
 browser, builds or other benchmarks. Other load shows in the p95–max columns
-first. The run warns when the 1-minute load average is above 1, at the start
-or at the end.
+first. The run warns when the 1-minute load average is above 1 at the start,
+or when other processes kept more than 0.5 CPUs busy on average while it ran
+(from `/proc/stat`, leaving out the CPU the workloads are pinned to; the load
+average cannot be used for this, as it counts the benchmark itself).
 
 1. Here, pack the committed code, together with the iotix-shared-tests commit
    it uses. Nothing needs to be pushed:
@@ -129,7 +131,7 @@ and what a full GC frees once the `ProgramRunner` and its results are released
 
 | File | Content |
 | --- | --- |
-| `results/environment.json` | CPU, cores, RAM, OS, kernel, Node, V8, npm, commit SHA, CPU affinity, load average, date |
+| `results/environment.json` | CPU, cores, RAM, OS, kernel, Node, V8, npm, commit SHA, CPU affinity, load average, CPUs kept busy by other processes, date |
 | `results/runs.csv.gz` | one row per timed run (per batch for `programs`), all phases in ms; gzipped (12.8 MB as plain text), e.g. `zcat runs.csv.gz` or `pandas.read_csv('runs.csv.gz')` |
 | `results/summary.csv` | one row per workload, case, variant and metric: n, p50, p95, p99, max, mean (ms), heap (MB) |
 | `results/limits.csv` | the nesting-depth limit |
