@@ -67,6 +67,12 @@ npm run coverage    # the same with a c8 coverage report
 
 `npm run bench` runs the interpreter benchmark (not part of the tests or CI); see [bench/README.md](bench/README.md) and the results in [bench/results/](bench/results/) (the paper's table: `table.tex`).
 
+### Hysteresis example
+
+`retention-hysteresis.json` in iotix-shared-tests is the retention program with a 40/60 band instead of one 50 % threshold: the Else becomes `Else if level < 40`, so between 40 and 60 nothing is sent and the relay keeps its state. Hysteresis is written in the program, with the relay's state parameter as its memory. A minimum switching interval, deduplication of repeated commands and rejection of stale or implausible readings belong to the host, because IoTiX sends every command a run produces.
+
+`tests/RetentionHysteresis.test.ts` runs both programs 200 times against a simulated tank and relay, with seeded noise of ±5 % and the relay state reported k runs late. At 50 % ± 5 the single threshold switches the relay 106 times and the band never does. With the state reported 3 runs late, both programs repeat a command until the new state shows up. A host that drops commands for the state it last commanded removes these duplicates, and a 10-run minimum switching interval cuts the 106 switches to 19. `IOTIX_HYSTERESIS_TRACE=1 npx mocha tests/RetentionHysteresis.test.ts` prints the runs.
+
 ## **Related Projects**
 - 🔗 [vpl-for-things](https://github.com/pocketix/vpl-for-things) — WIP version of new editor built in Lit compatible with IoTiX v2 language
 - 🔗 [iotix-react](https://github.com/pocketix/iotix-react) — React-based scripting editor for the same ecosystem
