@@ -158,15 +158,17 @@ const collectGarbage = () => {
 /**
  * Heap use of `body` (an async function: one run, or one batch), measured
  * `times` times after the timed runs, untimed. Before each, a full GC sets
- * the baseline; heapUsed is then sampled in sendCommands() (when the parsed
+ * the baseline (taken again after the run is released, the lower counts);
+ * heapUsed is then sampled in sendCommands() (when the parsed
  * program and its commands are live) and when body returns:
  *
  * - peakMB: the highest heapUsed sampled, across all `times`, in MB. It counts
  *   garbage not yet collected, so it bounds what the run needs from above.
  * - peakDeltaMB: the same peak minus that run's baseline.
- * - retainedMB: after body returns and another full GC, what is still in use
- *   while body's return value (e.g. the ProgramRunner) is kept: the parsed
- *   program, its commands and writes.
+ * - retainedMB: what a full GC frees once body's return value (the
+ *   ProgramRunner) and the host's copies of the commands and writes are
+ *   released: the parsed program, the raw copy kept for validation, the
+ *   commands and the writes.
  * - baselineMB: the post-GC baseline (the process with the benchmark loaded).
  */
 async function peakHeap(host, times, body) {
@@ -185,20 +187,29 @@ async function peakHeap(host, times, body) {
             collectGarbage();
             const before = heapUsed();
             runPeak = before;
-            const held = await body(i);
+            // body's result is kept only in `box`, filled by an async function
+            // that has finished, so clearing box.held really releases it (a
+            // value awaited here directly can linger in this suspended
+            // frame's registers). Retained = what that release frees.
+            const box = {held: undefined};
+            await (async () => {
+                box.held = await body(i);
+            })();
             host.sample();
             collectGarbage();
             const after = heapUsed();
 
-            // Keep `held` reachable until after the GC above.
-            if (held === Symbol.for('never')) {
-                throw new Error();
-            }
+            // The host still holds the commands and writes it was given.
+            box.held = undefined;
+            host.reset();
+            collectGarbage();
+            const released = heapUsed();
+            const clean = Math.min(before, released);
 
-            baseline = Math.min(baseline, before);
+            baseline = Math.min(baseline, clean);
             peak = Math.max(peak, runPeak);
-            peakDelta = Math.max(peakDelta, runPeak - before);
-            retained = Math.max(retained, after - before);
+            peakDelta = Math.max(peakDelta, runPeak - clean);
+            retained = Math.max(retained, after - released);
         }
     } finally {
         host.sample = null;

@@ -11,6 +11,11 @@
 //   npm run bench                       all workloads, into bench/results
 //   npm run bench -- --quick            few repetitions, into bench/results-quick
 //   npm run bench -- statements loops   only these workloads
+//   npm run bench -- --processes=5      run each workload in 5 processes (default 3, 1 with --quick)
+//
+// Percentiles pool the timed runs of all processes, so a process that ran
+// slower as a whole (other load, a different JIT outcome) shows in them
+// instead of deciding the result alone; the per-process medians are reported too.
 
 const {spawnSync, execSync} = require('child_process');
 const fs = require('fs');
@@ -23,6 +28,8 @@ const args = process.argv.slice(2);
 const quick = args.includes('--quick');
 const selected = args.filter(arg => !arg.startsWith('--'));
 const outDir = path.join(__dirname, quick ? 'results-quick' : 'results');
+const processesArg = args.find(arg => arg.startsWith('--processes='));
+const PROCESSES = processesArg ? Math.max(1, parseInt(processesArg.split('=')[1], 10)) : (quick ? 1 : 3);
 
 const sh = command => {
     try {
@@ -72,8 +79,8 @@ function environment() {
     };
 }
 
-function runWorkload(name) {
-    process.stderr.write(`${name} ... `);
+function runWorkload(name, index) {
+    process.stderr.write(`${name} (process ${index + 1}) ... `);
     const started = Date.now();
     const child = spawnSync(process.execPath, ['--expose-gc', path.join(__dirname, 'workloads.js'), name, ...(quick ? ['--quick'] : [])], {
         maxBuffer: 1 << 30,
@@ -88,6 +95,55 @@ function runWorkload(name) {
 
     return JSON.parse(child.stdout.toString());
 }
+
+/**
+ * Runs `name` in PROCESSES processes, one after another, and merges the cases
+ * (same order in every process): runs and batches concatenated and tagged
+ * with their process, heap figures the worst seen. depth-limit is
+ * deterministic and already starts its own processes, so it runs once.
+ */
+function runWorkloadInProcesses(name) {
+    const count = name === 'depth-limit' ? 1 : PROCESSES;
+    const outputs = Array.from({length: count}, (_, index) => runWorkload(name, index));
+    const cases = outputs[0].cases.map((first, i) => {
+        const all = outputs.map(output => output.cases[i]);
+        const merged = {...first, processes: count};
+
+        merged.runs = all.flatMap((c, p) => c.runs.map(run => ({...run, process: p})));
+
+        if (first.batches) {
+            merged.batches = all.flatMap((c, p) => c.batches.map(total => ({total, process: p})));
+        }
+
+        if (first.heap) {
+            merged.heap = {
+                baselineMB: Math.min(...all.map(c => c.heap.baselineMB)),
+                peakMB: Math.max(...all.map(c => c.heap.peakMB)),
+                peakDeltaMB: Math.max(...all.map(c => c.heap.peakDeltaMB)),
+                retainedMB: Math.max(...all.map(c => c.heap.retainedMB))
+            };
+        }
+
+        return merged;
+    });
+
+    return {workload: name, cases};
+}
+
+// The median of each process's values, for the spread between processes.
+const p50ByProcess = (items, value) => {
+    const byProcess = new Map();
+
+    items.forEach(item => {
+        if (!byProcess.has(item.process)) {
+            byProcess.set(item.process, []);
+        }
+
+        byProcess.get(item.process).push(value(item));
+    });
+
+    return [...byProcess.keys()].sort().map(p => stats(byProcess.get(p)).p50);
+};
 
 const PHASES = ['parse', 'validate', 'evaluate', 'other', 'run', 'total'];
 
@@ -120,18 +176,20 @@ function summarize(results) {
             const base = {workload, case: c.case, variant: c.variant, params: c.params, heap: c.heap};
 
             if (c.batches) {
-                c.batches.forEach((total, index) => runRows.push([workload, c.case, c.variant, 'batch', index, '', '', '', '', '', total]));
-                summary.push({...base, metric: 'batch', ...stats(c.batches)});
+                c.batches.forEach((batch, index) => runRows.push([workload, c.case, c.variant, batch.process, 'batch', index, '', '', '', '', '', batch.total]));
+                summary.push({...base, metric: 'batch', ...stats(c.batches.map(batch => batch.total)),
+                    p50ByProcess: p50ByProcess(c.batches, batch => batch.total)});
             } else {
-                c.runs.forEach((run, index) => runRows.push([workload, c.case, c.variant, 'run', index,
+                c.runs.forEach((run, index) => runRows.push([workload, c.case, c.variant, run.process, 'run', index,
                     run.parse, run.validate, run.evaluate, run.other, run.run, run.total]));
             }
 
             for (const phase of PHASES) {
-                const values = c.runs.map(run => run[phase]).filter(value => value !== undefined);
+                const runs = c.runs.filter(run => run[phase] !== undefined);
 
-                if (values.length > 0) {
-                    summary.push({...base, metric: c.batches ? `per-program ${phase}` : phase, ...stats(values)});
+                if (runs.length > 0) {
+                    summary.push({...base, metric: c.batches ? `per-program ${phase}` : phase, ...stats(runs.map(run => run[phase])),
+                        p50ByProcess: p50ByProcess(runs, run => run[phase])});
                 }
             }
         }
@@ -167,6 +225,12 @@ const cases = (summary, workload) => [...new Set(summary.filter(row => row.workl
 
 // Heap columns: peak heapUsed over the post-GC baseline during one run / still in
 // use after a GC while the parsed program is kept (see peakHeap in lib.js).
+// The lowest and highest per-process median.
+const RANGE_HEADER = 'p50 per process';
+const range = row => row.p50ByProcess && row.p50ByProcess.length > 1
+    ? `${fmt(Math.min(...row.p50ByProcess))}–${fmt(Math.max(...row.p50ByProcess))}`
+    : '–';
+
 const HEAP_HEADER = 'heap MB: peak Δ / retained';
 const heapCell = row => row && row.heap ? `${fmt(row.heap.peakDeltaMB)} / ${fmt(row.heap.retainedMB)}` : '–';
 
@@ -189,12 +253,12 @@ function latencyTable(summary, workload, variant, sizeKey, sizeLabel) {
         const size = sizeKey ? total.params[sizeKey] : null;
         const growth = previous && sizeKey ? slope(previous.p50, total.p50, previous.size, size) : '–';
 
-        rows.push([caseName, total.params.nodes, total.n, fmt(total.p50), fmt(total.p95), fmt(total.p99), fmt(total.max),
+        rows.push([caseName, total.params.nodes, total.n, fmt(total.p50), range(total), fmt(total.p95), fmt(total.p99), fmt(total.max),
             fmt(parse.p50), fmt(run.p50), ...(sizeKey ? [growth] : []), heapCell(total)]);
         previous = {p50: total.p50, size};
     }
 
-    return table(['Case', 'Statements', 'Runs', 'p50', 'p95', 'p99', 'max', 'parse p50', 'run p50',
+    return table(['Case', 'Statements', 'Runs', 'p50', RANGE_HEADER, 'p95', 'p99', 'max', 'parse p50', 'run p50',
         ...(sizeKey ? [`slope vs ${sizeLabel}`] : []), HEAP_HEADER], rows);
 }
 
@@ -247,12 +311,12 @@ function programsTable(summary) {
         const count = batch.params.programs;
         const growth = previous ? slope(previous.p50, batch.p50, previous.count, count) : '–';
 
-        rows.push([caseName, batch.n, fmt(batch.p50), fmt(batch.p95), fmt(batch.p99), fmt(batch.max),
+        rows.push([caseName, batch.n, fmt(batch.p50), range(batch), fmt(batch.p95), fmt(batch.p99), fmt(batch.max),
             per.n, fmt(per.p50), fmt(per.p95), fmt(per.p99), fmt(per.max), growth, heapCell(batch)]);
         previous = {p50: batch.p50, count};
     }
 
-    return table(['Programs per batch', 'Batches', 'batch p50', 'batch p95', 'batch p99', 'batch max',
+    return table(['Programs per batch', 'Batches', 'batch p50', RANGE_HEADER, 'batch p95', 'batch p99', 'batch max',
         'Programs timed', 'per-program p50', 'p95', 'p99', 'max', 'slope vs programs', HEAP_HEADER], rows);
 }
 
@@ -266,12 +330,12 @@ function loopsTable(summary) {
         const rejected = caseName.includes('rejected');
         const growth = previous && !rejected ? slope(previous.p50, total.p50, previous.iterations, iterations) : '–';
 
-        rows.push([caseName, total.params.nodes, total.n, fmt(total.p50), fmt(total.p95), fmt(total.p99), fmt(total.max),
+        rows.push([caseName, total.params.nodes, total.n, fmt(total.p50), range(total), fmt(total.p95), fmt(total.p99), fmt(total.max),
             fmt(total.p50 / iterations * 1000), growth, heapCell(total)]);
         previous = {p50: total.p50, iterations};
     }
 
-    return table(['Case', 'Statements', 'Runs', 'p50', 'p95', 'p99', 'max', 'p50 per iteration (µs)',
+    return table(['Case', 'Statements', 'Runs', 'p50', RANGE_HEADER, 'p95', 'p99', 'max', 'p50 per iteration (µs)',
         'slope vs iterations', HEAP_HEADER], rows);
 }
 
@@ -292,6 +356,7 @@ function tablesMarkdown(env, summary, limits) {
         `Load average at start ${env.loadAverageAtStart.join(' / ')}, at end ${(env.loadAverageAtEnd || []).join(' / ')}.`,
         '',
         'All times in ms (parse + run of one program unless stated). The host is in memory and returns at once: no I/O is timed.',
+        `Each workload ran in ${env.processesPerWorkload} separate processes; percentiles pool their timed runs, "p50 per process" gives the lowest and highest process median.`,
         '"slope" = log(p50 ratio) / log(size ratio) against the row above; 1 is linear growth.',
         'Heap: peak heapUsed above the post-GC baseline during one run (one batch for workload 4), and what a GC leaves in use while the',
         `parsed program is still referenced; baseline (the process with the benchmark loaded) about ${fmt(env.heapBaselineMB)} MB.`,
@@ -350,9 +415,10 @@ function main() {
     }
 
     const env = environment();
-    const results = names.map(runWorkload);
+    const results = names.map(runWorkloadInProcesses);
     env.loadAverageAtEnd = os.loadavg().map(x => +x.toFixed(2));
     env.workloads = names;
+    env.processesPerWorkload = PROCESSES;
     env.heapBaselineMB = Math.min(...results.flatMap(r => r.cases).filter(c => c.heap).map(c => c.heap.baselineMB));
 
     const {summary, runRows, limits} = summarize(results);
@@ -360,14 +426,14 @@ function main() {
     fs.mkdirSync(outDir, {recursive: true});
     fs.writeFileSync(path.join(outDir, 'environment.json'), JSON.stringify(env, null, 2) + '\n');
     fs.writeFileSync(path.join(outDir, 'runs.csv'), [
-        csvRow(['workload', 'case', 'variant', 'unit', 'index', 'parse_ms', 'validate_ms', 'evaluate_ms', 'other_ms', 'run_ms', 'total_ms']),
+        csvRow(['workload', 'case', 'variant', 'process', 'unit', 'index', 'parse_ms', 'validate_ms', 'evaluate_ms', 'other_ms', 'run_ms', 'total_ms']),
         ...runRows.map(row => csvRow(row.map(cell => typeof cell === 'number' && !Number.isInteger(cell) ? +cell.toFixed(4) : cell)))
     ].join('\n') + '\n');
     fs.writeFileSync(path.join(outDir, 'summary.csv'), [
-        csvRow(['workload', 'case', 'variant', 'metric', 'n', 'p50_ms', 'p95_ms', 'p99_ms', 'max_ms', 'mean_ms', 'params',
+        csvRow(['workload', 'case', 'variant', 'metric', 'n', 'p50_ms', 'p95_ms', 'p99_ms', 'max_ms', 'mean_ms', 'p50_per_process_ms', 'params',
             'heap_baseline_mb', 'heap_peak_mb', 'heap_peak_delta_mb', 'heap_retained_mb']),
         ...summary.map(row => csvRow([row.workload, row.case, row.variant, row.metric, row.n, row.p50, row.p95, row.p99, row.max, row.mean,
-            paramsText(row.params), ...['baselineMB', 'peakMB', 'peakDeltaMB', 'retainedMB'].map(key => row.heap && row.heap[key])]))
+            (row.p50ByProcess || []).map(value => +value.toPrecision(4)).join(';'), paramsText(row.params), ...['baselineMB', 'peakMB', 'peakDeltaMB', 'retainedMB'].map(key => row.heap && row.heap[key])]))
     ].join('\n') + '\n');
     fs.writeFileSync(path.join(outDir, 'limits.csv'), [
         csvRow(['variant', 'process', 'deepest_accepted', 'shallowest_rejected', 'phase', 'error_name', 'error_message']),

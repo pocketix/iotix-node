@@ -16,9 +16,10 @@ Nothing in `src/` is changed.
 
 ```sh
 npm ci                     # also builds dist/
-npm run bench              # all workloads, about 40 s; writes bench/results/
-npm run bench -- --quick   # 1/20 of the repetitions, into bench/results-quick/ (smoke test)
-npm run bench -- loops     # only the named workloads
+npm run bench                    # all workloads, about 2 min; writes bench/results/
+npm run bench -- --quick         # 1/20 of the repetitions, one process, into bench/results-quick/ (smoke test)
+npm run bench -- loops           # only the named workloads
+npm run bench -- --processes=5   # each workload in 5 processes instead of 3
 ```
 
 Run it on an otherwise idle machine; other load shows up in the p95–max
@@ -28,12 +29,17 @@ performance core so the scheduler cannot move it, e.g. on Linux
 CPU affinity and the load average at start and end are recorded in
 `results/environment.json`.
 
-Each workload runs in its own Node process (`node --expose-gc bench/workloads.js <workload>`),
-so one workload's JIT and heap state does not carry over into the next.
+Each workload runs in 3 separate Node processes, one after another
+(`node --expose-gc bench/workloads.js <workload>`), so one workload's JIT and
+heap state does not carry over into the next. Percentiles pool the timed runs
+of the 3 processes: a process that ran slower as a whole (other load on the
+machine, a different JIT outcome) then shows in the percentiles instead of
+deciding the result alone. The median of each process is reported too
+(`p50_per_process_ms` in `summary.csv`, "p50 per process" in `tables.md`).
 
 ## Workloads
 
-| Workload | Program | Sizes | Timed runs (warm-up) |
+| Workload | Program | Sizes | Timed runs (warm-up), per process |
 | --- | --- | --- | --- |
 | `realistic` | `retention.json` and `irrigation.json` from iotix-shared-tests `fixtures/evaluation/`, each fixture case's inputs in turn; results checked against the fixture's expected commands and writes during warm-up | – | 5,000 (500) per fixture and variant |
 | `statements` | flat: N top-level statements, alternately an If (`21.lvl_measurement_percentage_full > k`, about half true) holding one command, and a bare command (so 1.5 N statement nodes) | N = 10, 100, 1,000, 10,000 | 5,000 (500), 3,000 (300), 1,000 (100), 100 (10) |
@@ -78,9 +84,10 @@ entered, not by timers inside the interpreter.
 
 Heap (after the timed runs, untimed): before each of 10 runs (3 batches for
 `programs`) a full GC sets the baseline; `heapUsed` is sampled in
-`sendCommands()` and after the run. Reported are the peak above the baseline
-(includes garbage not yet collected) and what a second GC leaves in use while
-the `ProgramRunner` is still referenced (the parsed program and its results).
+`sendCommands()` and after the run. Reported, the worst over runs and
+processes: the peak above the baseline (includes garbage not yet collected),
+and what a full GC frees once the `ProgramRunner` and its results are released
+(the parsed program, the raw copy kept for validation, commands and writes).
 
 ## Output
 
