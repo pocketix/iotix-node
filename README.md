@@ -33,6 +33,17 @@ const {commands, toUpdate} = await runner.run();
 
 The runner **does not** communicate with devices. `run(dry)` passes the commands to your `ICommander.sendCommands` and the changed parameters to your `IReferenceManager.store`, each together with the `dry` flag; delivering commands to the devices and persisting state is the job of the system above IoTiX. Your implementations therefore keep full control over validation, batching and whether a command is executed at all — ignoring commands and not persisting the changed parameters when `dry` is `true` gives a safe simulation.
 
+### Validating programs against the devices
+
+Give the runner the language before each run, and `run()` checks the program against it after parsing and before loading anything:
+
+```ts
+runner.setLanguage(language);   // the editors' meta-language, named by id, with the devices' current commands and parameters
+await runner.run();             // ProgramRunnerError with phase "validate" if the program does not conform
+```
+
+`language` has the editors' meta-language format (`Language` in `src/Language.ts`). Its `statements` hold the control statements with their nesting rules (`parents`, `avoidParents`, `levels`, `avoidLevels`, `positions`, `avoidPositions`, `enableCondition`). They also hold one `cmd` statement per device command, keyed `deviceId.commandId.commandValue`, whose `extensions.params` gives the parameter count and types. `variables` lists the device parameters (`deviceId.parameter`, optionally with a `type`). Validation rejects unknown statements, devices, commands and parameters, a wrong number of command parameters, parameters of the wrong basic type (number, string, boolean), nesting the meta-language forbids, a command with children, and a condition that is missing or not allowed. It reports every violation in one `ProgramValidationError`, each with its rule and its path in the program (e.g. `block[0].block[1]`). `validateProgram(program, language)` runs the same check on its own, e.g. when a program is saved. Without a language, `run()` does not validate, as before. Pass the language built from the devices as they are now on every run, so a program saved before a device changed is checked against the changed device. Authorization stays with your `ICommander`.
+
 ✅ Use it for:
 - Safe program simulations (dry-runs)
 - Validation of automations

@@ -65,6 +65,23 @@ const REFERENCE_REGEX = /(\w+)\.([A-Za-z_]\w*)/g;
 const REFERENCE_PLACEHOLDER_PREFIX = '__pxRef';
 
 /**
+ * Every reference-shaped token in `raw`, in order of appearance, the same
+ * tokens the parser turns into References. Used by the validator to check
+ * them against the language's variables without parsing the condition again.
+ */
+function findReferenceTargets(raw: string): string[] {
+    const regex = new RegExp(REFERENCE_REGEX.source, 'g');
+    const targets: string[] = [];
+    let match: RegExpExecArray | null;
+
+    while ((match = regex.exec(raw)) !== null) {
+        targets.push(match[0]);
+    }
+
+    return targets;
+}
+
+/**
  * Rewrites every reference-shaped token in `raw` into a synthetic identifier
  * jsep can tokenize on its own (jsep can't parse a MemberExpression whose
  * object starts with a digit), and constructs one Reference per distinct
@@ -241,4 +258,4 @@ function evaluateBasicCondition(node: ParsedNode): any {
     }
 }
 
-export {BasicConditionParser, BasicConditionParseError, ParsedNode, evaluateBasicCondition};
+export {BasicConditionParser, BasicConditionParseError, ParsedNode, evaluateBasicCondition, findReferenceTargets};

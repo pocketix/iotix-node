@@ -9,6 +9,7 @@ import {ICommander} from '../src/ICommander';
 import {ReferencedValue, ReferencedValueItemsAsObject} from '../src/ReferencedValue';
 import {Command} from '../src/Command';
 import {ValueType} from '../src/ValueType';
+import {Language} from '../src/Language';
 
 // Runs the evaluation fixtures shared with both editors (the iotix-shared-tests
 // submodule, fixtures/evaluation): each fixture is a program in the form the
@@ -16,9 +17,12 @@ import {ValueType} from '../src/ValueType';
 // input parameter values and the expected commands and parameter writes, or the
 // expected error. The editors' suites check that they load and save the same
 // programs unchanged, so editor output -> interpreter output is pinned by one file.
+// A fixture or case that names a language file is validated against it before
+// it runs, the way a host passes ProgramRunner its current language.
 
 type FixtureCase = {
     name: string;
+    language?: string;
     values: {[referenceTarget: string]: number | string};
     commands?: {name: string; params: any[]}[];
     writes?: {[referenceTarget: string]: any};
@@ -27,6 +31,7 @@ type FixtureCase = {
 
 type Fixture = {
     description: string;
+    language?: string;
     program: {block: any[]};
     cases: FixtureCase[];
 };
@@ -41,7 +46,7 @@ function fixtureFiles(directory: string): string[] {
 
         if (fs.statSync(file).isDirectory()) {
             files.push(...fixtureFiles(file));
-        } else if (name.endsWith('.json') && name !== 'language.json') {
+        } else if (name.endsWith('.json') && !name.startsWith('language')) {
             files.push(file);
         }
     }
@@ -55,13 +60,18 @@ class FixtureValue extends ReferencedValue {
 // A minimal host: parameter values come from the fixture case, commands and
 // writes are recorded instead of being sent anywhere.
 class FixtureHost implements IReferenceManager, ICommander {
+    loaded: ReferencedValueItemsAsObject[] = [];
     sent: Command[] = [];
     stored: ReferencedValue[] = [];
+    calls: string[] = [];
 
     constructor(private readonly values: FixtureCase['values']) {
     }
 
     async load(references: ReferencedValueItemsAsObject[]): Promise<ReferencedValue[]> {
+        this.calls.push('load');
+        this.loaded = references;
+
         // Unknown references are left out, so the interpreter reports them all.
         return references
             .filter(({deviceId, parameterName}) => `${deviceId}.${parameterName}` in this.values)
@@ -78,10 +88,12 @@ class FixtureHost implements IReferenceManager, ICommander {
     }
 
     async sendCommands(_dry: boolean, commands: Command[]): Promise<void> {
+        this.calls.push('sendCommands');
         this.sent = commands;
     }
 
     async store(references: ReferencedValue[]): Promise<void> {
+        this.calls.push('store');
         this.stored = references;
     }
 }
@@ -92,6 +104,16 @@ const asWrites = (references: ReferencedValue[]) => {
     references.forEach(reference => writes[reference.referenceTarget] = reference.value);
 
     return writes;
+};
+
+const languages: {[file: string]: Language} = {};
+
+const languageNamed = (file: string | undefined): Language | undefined => {
+    if (file === undefined) {
+        return undefined;
+    }
+
+    return languages[file] ??= JSON.parse(fs.readFileSync(path.join(fixturesDirectory, file), 'utf8'));
 };
 
 if (!fs.existsSync(fixturesDirectory)) {
@@ -121,7 +143,10 @@ describe('Shared evaluation fixtures (iotix-shared-tests)', () => {
             for (const fixtureCase of fixture.cases) {
                 it(fixtureCase.name, async () => {
                     const host = new FixtureHost(fixtureCase.values);
-                    const runner = new ProgramRunner().setReferenceManager(host).setCommander(host);
+                    const runner = new ProgramRunner()
+                        .setReferenceManager(host)
+                        .setCommander(host)
+                        .setLanguage(languageNamed(fixtureCase.language ?? fixture.language));
                     const run = async () => {
                         runner.parseProgram(fixture.program);
 
@@ -138,6 +163,11 @@ describe('Shared evaluation fixtures (iotix-shared-tests)', () => {
                             strictEqual(error.phase, expected.phase);
                             ok(error.message.indexOf(expected.message) !== -1,
                                 `"${error.message}" does not contain "${expected.message}"`);
+
+                            if (expected.phase === 'parse' || expected.phase === 'validate') {
+                                // Rejected before load: nothing read, sent or stored.
+                                deepStrictEqual(host.calls, []);
+                            }
 
                             return;
                         }
