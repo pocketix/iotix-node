@@ -414,6 +414,7 @@ describe('checkCondition', () => {
         deepStrictEqual(checkCondition('', language()), []);
         deepStrictEqual(checkCondition('   ', language()), []);
         deepStrictEqual(checkCondition('Tank.level > 50 && Pump.flow rate < 2', language()), []);
+        deepStrictEqual(checkCondition('Tank.level > 50 and Pump.flow rate < 2 or Tank.level < 10', language()), []);
         deepStrictEqual(checkCondition('1.level > 50', language()), []);
         deepStrictEqual(checkCondition('Tank.nope / 0 > 1 &&', language()), [
             {rule: 'expression', message: 'Could not parse condition "Tank.nope / 0 > 1 &&": Expected expression after && at character 20'},

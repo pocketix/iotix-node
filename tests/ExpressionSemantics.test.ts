@@ -115,6 +115,11 @@ describe('Expression semantics', () => {
             table([['1 || 0 && 0', 1], ['0 && 1 || 1', 1], ['(1 || 0) && 0', 0]]);
         });
 
+        it('gives and/or the precedence of &&/||, mixed freely with them', () => {
+            table([['1 or 0 and 0', 1], ['0 and 1 or 1', 1], ['(1 or 0) and 0', 0], ['1 || 0 and 0', 1], ['0 and 1 || 1', 1]]);
+            table([['1 and 2 > 1', true], ["0 or 'x'", 'x']]);
+        });
+
         it('binds * / tighter than + -, and both are left-associative', () => {
             table([['1 + 2 * 3', 7], ['(1 + 2) * 3', 9], ['8 / 2 / 2', 2], ['8 - 2 - 2', 4]]);
         });

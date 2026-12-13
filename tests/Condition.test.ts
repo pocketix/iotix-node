@@ -155,6 +155,23 @@ describe('Test conditions', () => {
             strictEqual(condition.evaluate(), true);
         });
 
+        it('Short-circuits the and/or aliases like && and ||', () => {
+            strictEqual(new Condition("1 === 2 and 1.missingReference === 'x'", new ReferenceRegistry()).evaluate(), false);
+            strictEqual(new Condition("1 === 1 or 1.missingReference === 'x'", new ReferenceRegistry()).evaluate(), true);
+        });
+
+        it('Rejects upper-case AND and OR', () => {
+            throws(() => new Condition('1 === 1 AND 2 === 2', new ReferenceRegistry()));
+            throws(() => new Condition('1 === 1 OR 2 === 2', new ReferenceRegistry()));
+        });
+
+        it('Does not read and/or inside a reference as an operator', () => {
+            const registry = new ReferenceRegistry();
+            new Condition('1.android > 1 or 1.order > 1', registry);
+
+            deepStrictEqual(registry.references.map(reference => reference.referenceTarget), ['1.android', '1.order']);
+        });
+
         it('Supports hours(now) date function without throwing', () => {
             const condition = new Condition('hours(now) >= 0', new ReferenceRegistry());
 
