@@ -31,8 +31,10 @@ const table = (rows: [string, unknown][], values?: {[target: string]: unknown}) 
 
 class Host implements IReferenceManager, ICommander {
     sent: Command[] = [];
+    private readonly values: {[target: string]: unknown};
 
-    constructor(private readonly values: {[target: string]: unknown} = {}) {
+    constructor(values: {[target: string]: unknown} = {}) {
+        this.values = values;
     }
 
     async load(references: ReferencedValueItemsAsObject[]): Promise<ReferencedValue[]> {

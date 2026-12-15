@@ -64,8 +64,10 @@ class FixtureHost implements IReferenceManager, ICommander {
     sent: Command[] = [];
     stored: ReferencedValue[] = [];
     calls: string[] = [];
+    private readonly values: FixtureCase['values'];
 
-    constructor(private readonly values: FixtureCase['values']) {
+    constructor(values: FixtureCase['values']) {
+        this.values = values;
     }
 
     async load(references: ReferencedValueItemsAsObject[]): Promise<ReferencedValue[]> {

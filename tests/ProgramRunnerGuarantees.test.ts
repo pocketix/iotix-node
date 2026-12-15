@@ -113,20 +113,25 @@ class FakeReferenceManager implements IReferenceManager {
     public readonly stored: ReferencedValue[][] = [];
     public readonly storeDryFlags: boolean[] = [];
 
-    constructor(
-        private readonly log: CallLog,
-        private readonly backing: FakeBackingStore,
-        private readonly who: string = 'host',
-        private readonly opts: {
-            // Return the backing store's own objects instead of copies.
-            live?: boolean;
-            // Runs after load() has produced its result but before the
-            // runner's continuation (i.e. before evaluation) gets it.
-            afterLoad?: () => void;
-            load?: () => Promise<void>;
-            store?: () => Promise<void>;
-        } = {}
-    ) {}
+    private readonly log: CallLog;
+    private readonly backing: FakeBackingStore;
+    private readonly who: string;
+    private readonly opts: {
+        // Return the backing store's own objects instead of copies.
+        live?: boolean;
+        // Runs after load() has produced its result but before the
+        // runner's continuation (i.e. before evaluation) gets it.
+        afterLoad?: () => void;
+        load?: () => Promise<void>;
+        store?: () => Promise<void>;
+    };
+
+    constructor(log: CallLog, backing: FakeBackingStore, who: string = 'host', opts: FakeReferenceManager['opts'] = {}) {
+        this.log = log;
+        this.backing = backing;
+        this.who = who;
+        this.opts = opts;
+    }
 
     load(references: ReferencedValueItemsAsObject[]): Promise<ReferencedValue[]> {
         const targets = references.map(r => ReferencedValue.createReferenceTarget(r.deviceId, r.parameterName));
@@ -180,15 +185,19 @@ class FakeCommander implements ICommander {
     public readonly dryFlags: boolean[] = [];
     public readonly pending: Deferred<void>[] = [];
 
-    constructor(
-        private readonly log: CallLog,
-        private readonly who: string = 'host',
-        private readonly opts: {
-            // Each call returns an unresolved deferred promise, kept in `pending`.
-            hold?: boolean;
-            send?: (dry: boolean, commands: Command[]) => Promise<void>;
-        } = {}
-    ) {}
+    private readonly log: CallLog;
+    private readonly who: string;
+    private readonly opts: {
+        // Each call returns an unresolved deferred promise, kept in `pending`.
+        hold?: boolean;
+        send?: (dry: boolean, commands: Command[]) => Promise<void>;
+    };
+
+    constructor(log: CallLog, who: string = 'host', opts: FakeCommander['opts'] = {}) {
+        this.log = log;
+        this.who = who;
+        this.opts = opts;
+    }
 
     sendCommands(dry: boolean, commands: Command[]): Promise<void> {
         const names = commands.map(c => c.represent().name);

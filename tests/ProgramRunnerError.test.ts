@@ -9,13 +9,15 @@ import {Command} from '../src/Command';
 import {UnresolvedReferenceError} from '../src/UnresolvedReferenceError';
 
 class StubManager implements IReferenceManager, ICommander {
-    constructor(
-        private opts: {
-            load?: (refs: ReferencedValueItemsAsObject[]) => Promise<ReferencedValue[]>;
-            store?: (refs: ReferencedValue[]) => Promise<void>;
-            sendCommands?: (dry: boolean, commands: Command[]) => Promise<void>;
-        } = {}
-    ) {}
+    private opts: {
+        load?: (refs: ReferencedValueItemsAsObject[]) => Promise<ReferencedValue[]>;
+        store?: (refs: ReferencedValue[]) => Promise<void>;
+        sendCommands?: (dry: boolean, commands: Command[]) => Promise<void>;
+    };
+
+    constructor(opts: StubManager['opts'] = {}) {
+        this.opts = opts;
+    }
 
     load(references: ReferencedValueItemsAsObject[]): Promise<ReferencedValue[]> {
         return this.opts.load ? this.opts.load(references) : Promise.resolve([]);

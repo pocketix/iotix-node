@@ -120,9 +120,13 @@ class SimulatedHost implements IReferenceManager, ICommander {
     level = 0;
     records: RunRecord[] = [];
     private pending: {visibleAt: number; state: RelayState}[] = [];
+    private readonly k: number;
+    private readonly filter: HostFilter;
 
-    constructor(private readonly k: number, private readonly filter: HostFilter) {
+    constructor(k: number, filter: HostFilter) {
         ok(k >= 1, 'k counts runs from the command to the first run that sees it');
+        this.k = k;
+        this.filter = filter;
     }
 
     startRun(run: number, level: number): void {
