@@ -1,0 +1,46 @@
+{
+  "date": "2026-11-26T16:29:27.291Z",
+  "cpuModel": "Intel(R) Core(TM) i5-14600K",
+  "logicalCpus": 20,
+  "coresPerSocket": "14",
+  "threadsPerCore": "2",
+  "cpuMaxMHz": "5300.0000",
+  "cpuName": "Intel Core i5-14600K",
+  "cpuAffinity": "11",
+  "pinned": true,
+  "scalingGovernor": "powersave",
+  "energyPerformancePreference": "balance_performance",
+  "ramGiB": 15.4,
+  "os": "Ubuntu 24.04.1 LTS",
+  "kernel": "6.8.0-147-generic",
+  "node": "v24.22.3",
+  "v8": "13.6.233.17-node.63",
+  "npm": "11.19.1",
+  "commit": "26c6e8427f552bb983375d59b1afe2fcf0f74cb3",
+  "branch": null,
+  "source": "bench:pack tarball",
+  "uncommittedChanges": null,
+  "sharedTestsCommit": "7b402c2039c7929c4df3fe6b982eeaf728beb899",
+  "quick": false,
+  "loadAverageAtStart": [
+    0.69,
+    0.42,
+    0.17
+  ],
+  "otherCpusBusy": 0.016,
+  "loadAverageAtEnd": [
+    1.93,
+    0.88,
+    0.35
+  ],
+  "workloads": [
+    "realistic",
+    "statements",
+    "depth",
+    "depth-limit",
+    "programs",
+    "loops"
+  ],
+  "processesPerWorkload": 3,
+  "heapBaselineMB": 5.026237487792969
+}

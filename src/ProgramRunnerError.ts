@@ -1,11 +1,12 @@
-type ProgramRunnerErrorPhase = 'parse' | 'load' | 'evaluate' | 'sendCommands' | 'store';
+type ProgramRunnerErrorPhase = 'parse' | 'validate' | 'load' | 'evaluate' | 'sendCommands' | 'store';
 
 /**
  * The one error type ProgramRunner.parseProgram()/run() ever throw. Wraps
- * whatever the interpreter internals threw (malformed program shape, an
- * unloaded reference, a failing commander/reference manager, ...) so callers
- * get a single stable, catchable type instead of an arbitrary Error/TypeError
- * from deep inside the interpreter, plus which phase failed.
+ * whatever the interpreter internals threw (malformed program shape, a
+ * program that breaks the host's language, an unloaded reference, a failing
+ * commander/reference manager, ...) so callers get a single stable, catchable
+ * type instead of an arbitrary Error/TypeError from deep inside the
+ * interpreter, plus which phase failed.
  */
 class ProgramRunnerError extends Error {
     public readonly phase: ProgramRunnerErrorPhase;

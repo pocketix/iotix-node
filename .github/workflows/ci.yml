@@ -9,14 +9,21 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # Every Node.js line package.json's "engines" claims.
+        node-version: ["20", "22", "24"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The shared evaluation fixtures (tests/SharedEvaluationFixtures.test.ts).
+          submodules: recursive
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: ${{ matrix.node-version }}
           cache: npm
 
       - run: npm ci
 
-      - run: npm test
+      - run: npm run coverage

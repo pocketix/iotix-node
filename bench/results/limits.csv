@@ -1,0 +1,5 @@
+variant,process,deepest_accepted,shallowest_rejected,phase,error_name,error_message
+no-language,cold,1599,1600,parse,RangeError,"ProgramRunner failed during ""parse"": Maximum call stack size exceeded"
+language,cold,2233,2234,parse,RangeError,"ProgramRunner failed during ""parse"": Maximum call stack size exceeded"
+no-language,warm,2233,2234,parse,RangeError,"ProgramRunner failed during ""parse"": Maximum call stack size exceeded"
+language,warm,2233,2234,parse,RangeError,"ProgramRunner failed during ""parse"": Maximum call stack size exceeded"

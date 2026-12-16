@@ -1,4 +1,3 @@
-import jsep from 'jsep';
 import {
     Add,
     Day,
@@ -18,6 +17,7 @@ import {
     Subtract,
     Year
 } from './Operators';
+import {BinaryOperator, ConditionNode, ConditionSyntaxError, DateFunction, findReferenceTargets, parseCondition} from './ConditionGrammar';
 import type {ReferenceRegistry} from './ReferenceRegistry';
 
 type ParsedNode =
@@ -28,9 +28,12 @@ type ParsedNode =
     | { kind: 'logical'; operator: '&&' | '||'; left: ParsedNode; right: ParsedNode }
     | { kind: 'binary'; op: Operator; left: ParsedNode; right: ParsedNode };
 
-class BasicConditionParseError extends Error {}
+class BasicConditionParseError extends ConditionSyntaxError {}
 
-const DATE_FUNCTIONS: { [name: string]: () => Operator } = {
+// The operators and functions of the grammar (ConditionGrammar.ts, which
+// holds the whitelist) as evaluable Operators. Typed by the grammar's lists,
+// so an operator added there must be added here too.
+const DATE_FUNCTIONS: { [name in DateFunction]: () => Operator } = {
     hours: () => new Hours(),
     minutes: () => new Minutes(),
     day: () => new Day(),
@@ -38,10 +41,7 @@ const DATE_FUNCTIONS: { [name: string]: () => Operator } = {
     year: () => new Year()
 };
 
-// Whitelist of the only binary operators an evaluated condition may use.
-// === / !== are accepted as aliases of == / != since Equal/NotEqual already
-// perform strict JS equality internally.
-const BINARY_OPERATORS: { [op: string]: () => Operator } = {
+const BINARY_OPERATORS: { [op in BinaryOperator]: () => Operator } = {
     '+': () => new Add(),
     '-': () => new Subtract(),
     '*': () => new Multiply(),
@@ -56,164 +56,63 @@ const BINARY_OPERATORS: { [op: string]: () => Operator } = {
     '!==': () => new NotEqual()
 };
 
-// Reference targets are shaped `deviceId.parameterName` (e.g. "5451.Relay1"),
-// where deviceId is typically numeric - so the first segment is any \w+, but
-// the second segment must start with a letter/underscore. That second
-// constraint is what tells a reference ("1.stringOpen") apart from a decimal
-// number literal ("3.14"), whose second segment is purely digits.
-const REFERENCE_REGEX = /(\w+)\.([A-Za-z_]\w*)/g;
-const REFERENCE_PLACEHOLDER_PREFIX = '__pxRef';
-
-/**
- * Rewrites every reference-shaped token in `raw` into a synthetic identifier
- * jsep can tokenize on its own (jsep can't parse a MemberExpression whose
- * object starts with a digit), and constructs one Reference per distinct
- * token found. Uses index-based slicing rather than string search/replace,
- * so one reference target being a substring of another can't corrupt the
- * result.
- */
-function extractReferences(
-    raw: string,
-    registry: ReferenceRegistry
-): { rewritten: string; references: Map<string, Reference> } {
-    const references = new Map<string, Reference>();
-    let rewritten = '';
-    let cursor = 0;
-    let count = 0;
-    let match: RegExpExecArray | null;
-
-    REFERENCE_REGEX.lastIndex = 0;
-
-    while ((match = REFERENCE_REGEX.exec(raw)) !== null) {
-        const target = match[0];
-        const placeholder = `${REFERENCE_PLACEHOLDER_PREFIX}${count++}`;
-        const ref = new Reference(registry);
-        ref.initializeOperands([target]);
-        references.set(placeholder, ref);
-
-        rewritten += raw.slice(cursor, match.index) + placeholder;
-        cursor = match.index + target.length;
-    }
-
-    rewritten += raw.slice(cursor);
-
-    return {rewritten, references};
-}
-
 /**
  * Parses a "basic condition" string into a ParsedNode tree without ever
- * evaluating arbitrary code. jsep only tokenizes/parses into a plain AST -
- * this class then walks that AST and rejects anything outside the explicit
- * whitelist below (mirrors the whitelist the structured condition form
- * already enforces via OperatorFactory).
+ * evaluating arbitrary code. ConditionGrammar.parseCondition() parses it
+ * with jsep and rejects anything outside its whitelist (which mirrors the
+ * whitelist the structured condition form enforces via OperatorFactory);
+ * this class then turns the tree into Operators, with one Reference per
+ * reference token, in order of appearance.
  */
 class BasicConditionParser {
-    private references: Map<string, Reference> = new Map();
-
     public parse(raw: string, registry: ReferenceRegistry): { ast: ParsedNode; references: Reference[] } {
-        const {rewritten, references} = extractReferences(raw, registry);
-        this.references = references;
-
-        let tree: jsep.Expression;
+        let parsed: ReturnType<typeof parseCondition>;
 
         try {
-            tree = jsep(rewritten);
-        } catch (e: any) {
-            throw new BasicConditionParseError(`Could not parse condition "${raw}": ${e.message}`);
+            parsed = parseCondition(raw);
+        } catch (e) {
+            if (e instanceof ConditionSyntaxError) {
+                throw new BasicConditionParseError(e.message);
+            }
+
+            throw e;
         }
 
-        const ast = this.build(tree);
+        const references = parsed.references.map(({target}) => {
+            const ref = new Reference(registry);
+            ref.initializeOperands([target]);
 
-        return {ast, references: [...references.values()]};
+            return ref;
+        });
+
+        return {ast: this.build(parsed.tree, references), references};
     }
 
-    private build(node: jsep.Expression): ParsedNode {
-        switch (node.type) {
-            case 'Literal':
-                return this.buildLiteral(node as jsep.Literal);
-            case 'Identifier':
-                return this.buildReference(node as jsep.Identifier);
-            case 'CallExpression':
-                return this.buildDateCall(node as jsep.CallExpression);
-            case 'UnaryExpression':
-                return this.buildUnary(node as jsep.UnaryExpression);
-            case 'BinaryExpression':
-                return this.buildBinary(node as jsep.BinaryExpression);
-            default:
-                throw new BasicConditionParseError(`Unsupported syntax in condition: "${node.type}"`);
+    private build(node: ConditionNode, references: Reference[]): ParsedNode {
+        switch (node.kind) {
+            case 'literal':
+                return {kind: 'literal', value: node.value};
+            case 'reference':
+                return {kind: 'reference', ref: references[node.reference]};
+            case 'dateCall':
+                return {kind: 'dateCall', op: DATE_FUNCTIONS[node.name]()};
+            case 'negate':
+                return {kind: 'negate', operand: this.build(node.operand, references)};
+            case 'logical':
+                return {
+                    kind: 'logical',
+                    operator: node.operator,
+                    left: this.build(node.left, references),
+                    right: this.build(node.right, references)
+                };
+            case 'binary':
+                return {
+                    kind: 'binary',
+                    op: BINARY_OPERATORS[node.operator](),
+                    left: this.build(node.left, references),
+                    right: this.build(node.right, references)
+                };
         }
-    }
-
-    private buildLiteral(node: jsep.Literal): ParsedNode {
-        if (typeof node.value === 'object' && node.value !== null) {
-            throw new BasicConditionParseError('Unsupported literal in condition');
-        }
-
-        return {kind: 'literal', value: node.value};
-    }
-
-    private buildReference(node: jsep.Identifier): ParsedNode {
-        const ref = this.references.get(node.name);
-
-        if (!ref) {
-            throw new BasicConditionParseError(
-                `Unrecognized identifier "${node.name}" - references must be shaped "device.parameter"`
-            );
-        }
-
-        return {kind: 'reference', ref};
-    }
-
-    private buildDateCall(node: jsep.CallExpression): ParsedNode {
-        if (node.callee.type !== 'Identifier') {
-            throw new BasicConditionParseError('Unsupported function call in condition');
-        }
-
-        const name = (node.callee as jsep.Identifier).name;
-        const factory = DATE_FUNCTIONS[name];
-
-        if (!factory) {
-            throw new BasicConditionParseError(`Unsupported function "${name}" in condition`);
-        }
-
-        const [arg] = node.arguments;
-        const isNowArgument = node.arguments.length === 1 && arg !== undefined && (
-            (arg.type === 'Identifier' && (arg as jsep.Identifier).name === 'now') ||
-            (arg.type === 'Literal' && (arg as jsep.Literal).value === 'now')
-        );
-
-        if (!isNowArgument) {
-            throw new BasicConditionParseError(`"${name}(...)" only supports "now" as its argument`);
-        }
-
-        return {kind: 'dateCall', op: factory()};
-    }
-
-    private buildUnary(node: jsep.UnaryExpression): ParsedNode {
-        if (node.operator !== '-') {
-            throw new BasicConditionParseError(`Unsupported unary operator "${node.operator}"`);
-        }
-
-        return {kind: 'negate', operand: this.build(node.argument)};
-    }
-
-    private buildBinary(node: jsep.BinaryExpression): ParsedNode {
-        if (node.operator === '&&' || node.operator === '||') {
-            return {
-                kind: 'logical',
-                operator: node.operator,
-                left: this.build(node.left),
-                right: this.build(node.right)
-            };
-        }
-
-        const factory = BINARY_OPERATORS[node.operator];
-
-        if (!factory) {
-            throw new BasicConditionParseError(`Unsupported operator "${node.operator}" in condition`);
-        }
-
-        return {kind: 'binary', op: factory(), left: this.build(node.left), right: this.build(node.right)};
     }
 }
 
@@ -241,4 +140,4 @@ function evaluateBasicCondition(node: ParsedNode): any {
     }
 }
 
-export {BasicConditionParser, BasicConditionParseError, ParsedNode, evaluateBasicCondition};
+export {BasicConditionParser, BasicConditionParseError, ParsedNode, evaluateBasicCondition, findReferenceTargets};
